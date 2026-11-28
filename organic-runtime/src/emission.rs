@@ -24,8 +24,10 @@ use tokio::task::JoinHandle;
 use crate::Bound;
 #[cfg(feature = "introspective")]
 use crate::introspective::{Asker, Gauge};
+#[cfg(any(feature = "trace", feature = "introspective"))]
+use crate::organ::Path;
 #[cfg(feature = "trace")]
-use crate::trace::{Organ, Step, Trace};
+use crate::trace::{Step, Trace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
@@ -54,6 +56,10 @@ pub trait Translating<Sent> {
 /// What the receptor of an organism takes from the carrier of one of its
 /// ends: the outcome its translator yielded, or the emission unobserved.
 pub trait Deliverable<Sent, Outcome> {
+    /// The organism delivered into, in its own paths: what its carrier
+    /// records and asks as.
+    #[cfg(any(feature = "trace", feature = "introspective"))]
+    type Organ: Path;
     fn observed(outcome: Outcome) -> Self;
     fn unobserved(sent: Sent, unobserved: Unobserved) -> Self;
 }
@@ -93,18 +99,22 @@ pub struct Carrier {
 }
 
 /// What the carrier's task holds.
-struct Carrying<Sent, Translator, Reception> {
+struct Carrying<Sent, Translator, Reception>
+where
+    Translator: Translating<Sent>,
+    Reception: Deliverable<Sent, Translator::Outcome>,
+{
     queue: mpsc::Receiver<Sent>,
     translator: Arc<Translator>,
     closing: oneshot::Receiver<()>,
     receptor: mpsc::WeakSender<Reception>,
     #[cfg(feature = "trace")]
-    trace: Trace,
+    trace: Trace<Reception::Organ>,
     #[cfg(feature = "trace")]
-    organ: Organ,
+    organ: Reception::Organ,
     /// The gauge of the receptor it delivers into.
     #[cfg(feature = "introspective")]
-    gauge: Arc<Gauge>,
+    gauge: Arc<Gauge<Reception::Organ>>,
 }
 
 impl Carrier {
@@ -112,9 +122,9 @@ impl Carrier {
         bound: Bound,
         translator: Translator,
         receptor: mpsc::WeakSender<Reception>,
-        #[cfg(feature = "trace")] trace: Trace,
-        #[cfg(feature = "trace")] organ: Organ,
-        #[cfg(feature = "introspective")] gauge: Arc<Gauge>,
+        #[cfg(feature = "trace")] trace: Trace<Reception::Organ>,
+        #[cfg(feature = "trace")] organ: Reception::Organ,
+        #[cfg(feature = "introspective")] gauge: Arc<Gauge<Reception::Organ>>,
     ) -> (End<Sent>, Carrier)
     where
         Sent: Send + Sync + 'static,

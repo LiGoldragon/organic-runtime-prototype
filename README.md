@@ -32,15 +32,16 @@ the organs, and under `introspective` the `Watch`. What is live is given at
 start beside it: the translators of the ends (`Translators`, for an
 organism with an emitter) and `Probes`, the trace it records into (feature
 `trace`) and the observer it reports to (feature `introspective`). A
-holder gives each organ the same trace and observer. In an ordinary build
+holder gives each organ a trace and an observer within its own (see
+below, `Organ`). In an ordinary build
 `Probes` holds nothing. For the flow organism:
 
 ```rust
 pub struct Probes {
     #[cfg(feature = "trace")]
-    pub trace: Trace,
+    pub trace: Trace<Organ>,
     #[cfg(feature = "introspective")]
-    pub observer: Arc<Observer>,
+    pub observer: Arc<Observer<Organ>>,
 }
 
 pub fn start(seed: Seed, probes: Probes) -> (Handle, Life)
@@ -127,15 +128,31 @@ The generated part, in each organism's `src/lib.rs` under
 `#[cfg(feature = "introspective")]`: the `Gauge` of its receptor, made at
 start; the send of `Handle::ask` through the gauge in place of the plain
 send; `gauge.taken()` where a signal is taken out; the handle's `Asker`
-stamp (`Outside` as started, restamped `Organ(...)` by a holder with
-`held_by`). The note organism's carrier delivers into its receptor through
+stamp (`Outside` as started, restamped `Holder` by a holder with
+`held_by`, since an organism cannot name its holder). The note organism's carrier delivers into its receptor through
 the same gauge. The emitter's `End` is not watched: its send never waits,
 and its saturation is already given back to the body as `Unsent`.
 
-`Organ` is one enum in the runtime, compiled in under either `trace` or
-`introspective` and named by both. Generated per organism instead, it would
-be a path downward (`flow::Organ::Lock(lock::Organ::Itself)`), with the
-runtime generic over it and each holder wrapping its organs' reports; see
+`Organ` is generated in each organism, under either `trace` or
+`introspective`: itself, or one of its organs by that organ's own `Organ`,
+a path downward. The runtime does not know its organisms; it is generic
+over the path (`Gauge`, `Asker`, `Wait`, `Observation`, `Observer`,
+`Trace`, `Event`), bound only by `Path`. For the flow organism:
+
+```rust
+pub enum Organ {
+    Flow,
+    Lock(lock::organism::Organ),
+}
+```
+
+A holder hands each organ a trace and an observer within its own
+(`trace.within(Organ::Lock)`, `observer.within(Organ::Flow, Organ::Lock)`),
+which carry the organ's paths into the holder's, and its `Holder` into
+the holder itself: the lock organism held by the flow organism reports
+`Held(Wait { asker: Holder, organ: Lock })`, which reaches the receiver as
+`Held(Wait { asker: Organ(Flow), organ: Lock(Lock) })`. The tests read
+one `Record` in the paths of the organism they start; see
 `organic-runtime/src/organ.rs`.
 
 An ordinary build holds none of it: `tests/tests/ordinary.rs`, compiled

@@ -131,8 +131,6 @@ pub mod organism {
     #[cfg(feature = "introspective")]
     use std::sync::Arc;
 
-    #[cfg(any(feature = "trace", feature = "introspective"))]
-    use organic_runtime::Organ;
     #[cfg(feature = "introspective")]
     use organic_runtime::introspective::{Asker, Gauge, Observer, Watch};
     #[cfg(feature = "trace")]
@@ -144,6 +142,14 @@ pub mod organism {
     use super::emission;
     use super::matrix::Memory;
     use super::signal::{Input, NoteId, Output, Text};
+
+    /// Which organism a step or a report is of, in this organism's own
+    /// paths: itself. The runtime is generic over it.
+    #[cfg(any(feature = "trace", feature = "introspective"))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Organ {
+        Note,
+    }
 
     pub struct Seed {
         pub memory: Memory,
@@ -159,9 +165,9 @@ pub mod organism {
     /// holds none of them, and this holds nothing.
     pub struct Probes {
         #[cfg(feature = "trace")]
-        pub trace: Trace,
+        pub trace: Trace<Organ>,
         #[cfg(feature = "introspective")]
-        pub observer: Arc<Observer>,
+        pub observer: Arc<Observer<Organ>>,
     }
 
     /// The ends of the emitter, the only thing of it a body is handed.
@@ -190,6 +196,9 @@ pub mod organism {
     }
 
     impl Deliverable<emission::Input, emission::Output> for Reception {
+        #[cfg(any(feature = "trace", feature = "introspective"))]
+        type Organ = Organ;
+
         fn observed(outcome: emission::Output) -> Self {
             Reception::Emission(outcome)
         }
@@ -206,20 +215,20 @@ pub mod organism {
         carriers: Carriers,
         memory: Memory,
         #[cfg(feature = "trace")]
-        memory_witness: Witness,
+        memory_witness: Witness<Organ>,
         #[cfg(feature = "trace")]
-        trace: Trace,
+        trace: Trace<Organ>,
         #[cfg(feature = "introspective")]
-        gauge: Arc<Gauge>,
+        gauge: Arc<Gauge<Organ>>,
     }
 
     #[derive(Clone)]
     pub struct Handle {
         sender: mpsc::Sender<Reception>,
         #[cfg(feature = "introspective")]
-        gauge: Arc<Gauge>,
+        gauge: Arc<Gauge<Organ>>,
         #[cfg(feature = "introspective")]
-        asker: Asker,
+        asker: Asker<Organ>,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -230,7 +239,7 @@ pub mod organism {
         task: JoinHandle<Death>,
         death: Option<Death>,
         #[cfg(feature = "trace")]
-        trace: Trace,
+        trace: Trace<Organ>,
     }
 
     /// The bodies: one for each input and one for each return, written by
@@ -411,7 +420,7 @@ pub mod organism {
 
         /// The handle stamped by its holder: who asks through it.
         #[cfg(feature = "introspective")]
-        pub fn held_by(self, asker: Asker) -> Self {
+        pub fn held_by(self, asker: Asker<Organ>) -> Self {
             Self { asker, ..self }
         }
     }

@@ -3,15 +3,16 @@
 //! (commit 1b95581) the holder's memory was dropped before its organ died in
 //! 1000 of 1000 rounds, and its death was learned first in about 900.
 
-use organic_runtime::trace::{Event, Organ, Step, Trace};
+use fault::organism::Organ;
+use organic_runtime::trace::{Event, Record, Step};
 use organic_runtime::{Bound, Death};
 
 struct Measure {
-    trace: Trace,
+    record: Record<Organ>,
     /// Under the introspective build, an observer whose receiver is gone:
     /// every report is dropped and counted.
     #[cfg(feature = "introspective")]
-    observer: std::sync::Arc<organic_runtime::introspective::Observer>,
+    observer: std::sync::Arc<organic_runtime::introspective::Observer<Organ>>,
 }
 
 impl Measure {
@@ -38,10 +39,10 @@ impl Measure {
     }
 
     /// The live things given at start; the fault organism gives its organ
-    /// the same.
+    /// a trace and an observer within its own.
     fn probes(&self) -> fault::organism::Probes {
         fault::organism::Probes {
-            trace: self.trace.clone(),
+            trace: self.record.trace(),
             #[cfg(feature = "introspective")]
             observer: self.observer.clone(),
         }
@@ -63,7 +64,7 @@ impl Measure {
         }
     }
 
-    fn at(events: &[Event], organ: Organ, step: Step) -> Option<usize> {
+    fn at(events: &[Event<Organ>], organ: Organ, step: Step) -> Option<usize> {
         events
             .iter()
             .position(|event| *event == Event { organ, step })
@@ -76,7 +77,7 @@ async fn a_body_panicking_measured() {
     let (mut memory_first, mut death_first, mut organ_stop_noted, mut holder_closed) = (0, 0, 0, 0);
     for _ in 0..rounds {
         let measure = Measure {
-            trace: Trace::default(),
+            record: Record::default(),
             #[cfg(feature = "introspective")]
             observer: organic_runtime::introspective::Observer::new(
                 Bound::new(1).expect("a bound the queue takes"),
@@ -86,11 +87,15 @@ async fn a_body_panicking_measured() {
         let (handle, mut life) = fault::organism::Organism::start(measure.seed(), measure.probes());
         let _ = handle.ask(fault::signal::Input::Fail).await;
         life.dead().await;
-        let events = measure.trace.events();
+        let events = measure.record.events();
         let observed = Measure::at(&events, Organ::Fault, Step::DeathObserved(Death::Failed))
             .expect("observed");
         let memory = Measure::at(&events, Organ::Fault, Step::MemoryDropped).expect("dropped");
-        let organ = Measure::at(&events, Organ::Lock, Step::DeathYielded(Death::Stopped));
+        let organ = Measure::at(
+            &events,
+            Organ::Lock(lock::organism::Organ::Lock),
+            Step::DeathYielded(Death::Stopped),
+        );
         if organ.is_none_or(|organ| memory < organ) {
             memory_first += 1;
         }
@@ -104,9 +109,9 @@ async fn a_body_panicking_measured() {
             holder_closed += 1;
         }
         measure
-            .trace
+            .record
             .reached(Event {
-                organ: Organ::Lock,
+                organ: Organ::Lock(lock::organism::Organ::Lock),
                 step: Step::DeathYielded(Death::Stopped),
             })
             .await;

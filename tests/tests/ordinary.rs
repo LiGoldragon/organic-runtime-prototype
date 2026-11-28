@@ -32,7 +32,7 @@ use organic_runtime::*;
 /// Resolves to `absent`'s module only if the runtime has none of its own.
 const ABSENT: introspective::Absent = introspective::Absent;
 
-use organic_runtime::trace::Trace;
+use organic_runtime::trace::{Record, Trace};
 
 fn bound() -> Bound {
     Bound::new(1).expect("a bound the queue takes")
@@ -81,24 +81,37 @@ fn the_ordinary_build_holds_none_of_it() {
     );
     // The live things given at start hold the trace alone, which only these
     // tests turn on: no observer, and nothing else beside it.
-    let trace = Trace::default();
     let _probes = (
         lock::organism::Probes {
-            trace: trace.clone(),
+            trace: Record::default().trace(),
         },
         flow::organism::Probes {
-            trace: trace.clone(),
+            trace: Record::default().trace(),
         },
         fault::organism::Probes {
-            trace: trace.clone(),
+            trace: Record::default().trace(),
         },
-        note::organism::Probes { trace },
+        note::organism::Probes {
+            trace: Record::default().trace(),
+        },
     );
-    let trace = std::mem::size_of::<Trace>();
-    assert_eq!(std::mem::size_of::<lock::organism::Probes>(), trace);
-    assert_eq!(std::mem::size_of::<flow::organism::Probes>(), trace);
-    assert_eq!(std::mem::size_of::<fault::organism::Probes>(), trace);
-    assert_eq!(std::mem::size_of::<note::organism::Probes>(), trace);
+    use std::mem::size_of;
+    assert_eq!(
+        size_of::<lock::organism::Probes>(),
+        size_of::<Trace<lock::organism::Organ>>()
+    );
+    assert_eq!(
+        size_of::<flow::organism::Probes>(),
+        size_of::<Trace<flow::organism::Organ>>()
+    );
+    assert_eq!(
+        size_of::<fault::organism::Probes>(),
+        size_of::<Trace<fault::organism::Organ>>()
+    );
+    assert_eq!(
+        size_of::<note::organism::Probes>(),
+        size_of::<Trace<note::organism::Organ>>()
+    );
     // A handle stamped by its holder, or holding a gauge, would be larger
     // than the sender it wraps.
     let sender = std::mem::size_of::<tokio::sync::mpsc::Sender<()>>();

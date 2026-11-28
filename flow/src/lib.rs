@@ -77,8 +77,6 @@ pub mod organism {
     #[cfg(feature = "introspective")]
     use std::sync::Arc;
 
-    #[cfg(any(feature = "trace", feature = "introspective"))]
-    use organic_runtime::Organ;
     #[cfg(feature = "introspective")]
     use organic_runtime::introspective::{Asker, Gauge, Observer, Watch};
     #[cfg(feature = "trace")]
@@ -90,6 +88,16 @@ pub mod organism {
     use super::matrix::Memory;
     use super::signal::FlowName;
     use super::signal::{Input, Output};
+
+    /// Which organism a step or a report is of, in this organism's own
+    /// paths: itself, and its lock organ by that organ's own `Organ`. The
+    /// runtime is generic over it.
+    #[cfg(any(feature = "trace", feature = "introspective"))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Organ {
+        Flow,
+        Lock(lock::organism::Organ),
+    }
 
     pub struct Seed {
         pub memory: Memory,
@@ -105,9 +113,9 @@ pub mod organism {
     /// holds none of them, and this holds nothing.
     pub struct Probes {
         #[cfg(feature = "trace")]
-        pub trace: Trace,
+        pub trace: Trace<Organ>,
         #[cfg(feature = "introspective")]
-        pub observer: Arc<Observer>,
+        pub observer: Arc<Observer<Organ>>,
     }
 
     /// The handles to the organs, the only thing of them a body is handed.
@@ -131,20 +139,20 @@ pub mod organism {
         lives: Lives,
         memory: Memory,
         #[cfg(feature = "trace")]
-        memory_witness: Witness,
+        memory_witness: Witness<Organ>,
         #[cfg(feature = "trace")]
-        trace: Trace,
+        trace: Trace<Organ>,
         #[cfg(feature = "introspective")]
-        gauge: Arc<Gauge>,
+        gauge: Arc<Gauge<Organ>>,
     }
 
     #[derive(Clone)]
     pub struct Handle {
         sender: mpsc::Sender<Reception>,
         #[cfg(feature = "introspective")]
-        gauge: Arc<Gauge>,
+        gauge: Arc<Gauge<Organ>>,
         #[cfg(feature = "introspective")]
-        asker: Asker,
+        asker: Asker<Organ>,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -155,7 +163,7 @@ pub mod organism {
         task: JoinHandle<Death>,
         death: Option<Death>,
         #[cfg(feature = "trace")]
-        trace: Trace,
+        trace: Trace<Organ>,
     }
 
     /// The bodies: one for each input, written by hand on the memory,
@@ -181,18 +189,19 @@ pub mod organism {
                 #[cfg(feature = "introspective")]
                 observer,
             } = probes;
-            // The organ records into the same trace and reports to the same observer.
+            // The organ records into this trace and reports to this observer,
+            // its paths carried into this organism's.
             let (lock, lock_life) = lock::organism::Organism::start(
                 seed.lock,
                 lock::organism::Probes {
                     #[cfg(feature = "trace")]
-                    trace: trace.clone(),
+                    trace: trace.within(Organ::Lock),
                     #[cfg(feature = "introspective")]
-                    observer: Arc::clone(&observer),
+                    observer: observer.within(Organ::Flow, Organ::Lock),
                 },
             );
             #[cfg(feature = "introspective")]
-            let lock = lock.held_by(Asker::Organ(Organ::Flow));
+            let lock = lock.held_by(Asker::Holder);
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
             let gauge = Arc::new(Gauge::new(Organ::Flow, seed.watch, seed.bound, observer));
@@ -295,7 +304,7 @@ pub mod organism {
 
         /// The handle stamped by its holder: who asks through it.
         #[cfg(feature = "introspective")]
-        pub fn held_by(self, asker: Asker) -> Self {
+        pub fn held_by(self, asker: Asker<Organ>) -> Self {
             Self { asker, ..self }
         }
     }

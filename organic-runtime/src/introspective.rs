@@ -8,7 +8,7 @@
 //! Types
 //! [ Filled.Integer
 //!   Milliseconds.Integer
-//!   Asker.[ Organ Outside ]
+//!   Asker.[ Organ Holder Outside ]
 //!   Wait.{ Asker Organ }
 //!   Observation.[ Saturated.Organ
 //!                 Filling.{ Organ Filled }
@@ -38,6 +38,10 @@
 //! start, from that organism's bound, rounded up: a share of a bound of 64
 //! at { 1 2 } is 32 signals; of a bound of 3, 2.
 //!
+//! `Organ` is each organism's own, a path downward (see `organ.rs`): every
+//! type here that names one is generic over it, and an organ's observer is
+//! within its holder's, which carries each report's paths into its own.
+//!
 //! Nothing here runs unless a signal is sent or taken: a send is measured as
 //! it is made, and the one timer is armed only while a sender is held.
 
@@ -52,7 +56,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::Bound;
-pub use crate::organ::Organ;
+use crate::organ::Path;
 
 /// How many signals a receptor's queue holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,54 +75,110 @@ impl Milliseconds {
     }
 }
 
-/// Who sends: the organism holding the handle, or a sender that is no
-/// organ, a test or a connection. A handle is stamped by its holder.
+/// Who sends: the organism itself or one of its organs (an organism's
+/// carrier asks as the organism), the organism holding it, or a sender that
+/// is no organ, a test or a connection. A handle is stamped by its holder:
+/// an organism cannot name its holder, so it is `Holder`, which the
+/// holder's observer carries into its own paths as the holder itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Asker {
+pub enum Asker<Organ> {
     Organ(Organ),
+    Holder,
     Outside,
 }
 
 /// A sender held: the sender, then the organism whose receptor holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Wait {
-    pub asker: Asker,
+pub struct Wait<Organ> {
+    pub asker: Asker<Organ>,
     pub organ: Organ,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Filling_Data {
+pub struct Filling_Data<Organ> {
     pub organ: Organ,
     pub filled: Filled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Surging_Data {
+pub struct Surging_Data<Organ> {
     pub organ: Organ,
     pub filled: Filled,
     pub milliseconds: Milliseconds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeldLong_Data {
-    pub wait: Wait,
+pub struct HeldLong_Data<Organ> {
+    pub wait: Wait<Organ>,
     pub milliseconds: Milliseconds,
 }
 
 /// What is reported: a signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Observation {
+pub enum Observation<Organ> {
     /// A send took a receptor's last room.
     Saturated(Organ),
     /// A send brought a receptor's queue up to a watched level.
-    Filling(Filling_Data),
+    Filling(Filling_Data<Organ>),
     /// A receptor's queue rose by the watched rise within the watched time:
     /// how full it is now, and how long the rise took.
-    Surging(Surging_Data),
+    Surging(Surging_Data<Organ>),
     /// A sender found no room.
-    Held(Wait),
+    Held(Wait<Organ>),
     /// A sender has been held past the watched time.
-    HeldLong(HeldLong_Data),
+    HeldLong(HeldLong_Data<Organ>),
+}
+
+/// How an organ's paths stand in its holder's: the holder itself, and the
+/// holder's path of each of the organ's.
+struct Within<Inner, Outer> {
+    holder: Outer,
+    path: fn(Inner) -> Outer,
+}
+
+impl<Inner: Path, Outer: Path> Within<Inner, Outer> {
+    fn asker(&self, asker: Asker<Inner>) -> Asker<Outer> {
+        match asker {
+            Asker::Organ(organ) => Asker::Organ((self.path)(organ)),
+            Asker::Holder => Asker::Organ(self.holder),
+            Asker::Outside => Asker::Outside,
+        }
+    }
+
+    fn wait(&self, wait: Wait<Inner>) -> Wait<Outer> {
+        Wait {
+            asker: self.asker(wait.asker),
+            organ: (self.path)(wait.organ),
+        }
+    }
+
+    fn observation(&self, observation: Observation<Inner>) -> Observation<Outer> {
+        match observation {
+            Observation::Saturated(organ) => Observation::Saturated((self.path)(organ)),
+            Observation::Filling(Filling_Data { organ, filled }) => {
+                Observation::Filling(Filling_Data {
+                    organ: (self.path)(organ),
+                    filled,
+                })
+            }
+            Observation::Surging(Surging_Data {
+                organ,
+                filled,
+                milliseconds,
+            }) => Observation::Surging(Surging_Data {
+                organ: (self.path)(organ),
+                filled,
+                milliseconds,
+            }),
+            Observation::Held(wait) => Observation::Held(self.wait(wait)),
+            Observation::HeldLong(HeldLong_Data { wait, milliseconds }) => {
+                Observation::HeldLong(HeldLong_Data {
+                    wait: self.wait(wait),
+                    milliseconds,
+                })
+            }
+        }
+    }
 }
 
 /// A share of a receptor's bound: a part of a whole. Its integers are
@@ -203,32 +263,56 @@ pub struct Watch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dropped(pub u64);
 
-/// Where every report goes. A report never waits: where its receiver has
-/// no room, the report is dropped and counted.
-pub struct Observer {
-    sender: mpsc::Sender<Observation>,
-    dropped: AtomicU64,
+/// Where every report goes, in an organism's own paths: into the receiver
+/// of a Nexus, or into its holder's observer, its paths carried into the
+/// holder's. A report never waits: where the receiver has no room, the
+/// report is dropped and counted.
+pub struct Observer<Organ> {
+    reporting: Box<dyn Fn(Observation<Organ>) + Send + Sync>,
+    /// The count of the receiver's observer, shared by every observer
+    /// within it.
+    dropped: Arc<AtomicU64>,
 }
 
-impl Observer {
-    /// The observer, shared by every organism of a Nexus, and its one
-    /// receiver: a plain bounded queue. What it keeps is what each Watch
-    /// asked to be reported.
-    pub fn new(bound: Bound) -> (Arc<Observer>, mpsc::Receiver<Observation>) {
+impl<Organ: Path> Observer<Organ> {
+    /// The observer of the top organism of a Nexus, and its one receiver: a
+    /// plain bounded queue. What it keeps is what each Watch asked to be
+    /// reported.
+    pub fn new(bound: Bound) -> (Arc<Observer<Organ>>, mpsc::Receiver<Observation<Organ>>) {
         let (sender, receiver) = mpsc::channel(bound.room());
+        let dropped = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&dropped);
         (
             Arc::new(Observer {
-                sender,
-                dropped: AtomicU64::new(0),
+                reporting: Box::new(move |observation| {
+                    if sender.try_send(observation).is_err() {
+                        counted.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+                dropped,
             }),
             receiver,
         )
     }
 
-    pub fn report(&self, observation: Observation) {
-        if self.sender.try_send(observation).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        }
+    /// The observer a holder hands an organ: what the organ reports reaches
+    /// this observer with each of its paths carried into the holder's, and
+    /// its holder named as the holder itself.
+    pub fn within<Inner: Path>(
+        self: &Arc<Self>,
+        holder: Organ,
+        path: fn(Inner) -> Organ,
+    ) -> Arc<Observer<Inner>> {
+        let outer = Arc::clone(self);
+        let within = Within { holder, path };
+        Arc::new(Observer {
+            dropped: Arc::clone(&self.dropped),
+            reporting: Box::new(move |observation| outer.report(within.observation(observation))),
+        })
+    }
+
+    pub fn report(&self, observation: Observation<Organ>) {
+        (self.reporting)(observation);
     }
 
     pub fn dropped(&self) -> Dropped {
@@ -240,14 +324,14 @@ impl Observer {
 /// of, its watch, the signals each of its shares stands for, where it
 /// reports, and its reading. Shared by the organism, which takes signals
 /// out, and every handle, which sends them in.
-pub struct Gauge {
+pub struct Gauge<Organ> {
     organ: Organ,
     watch: Watch,
     /// The signals queued at which Filling is reported, one for each level.
     filling: Vec<Signals>,
     /// The signals more that make a surge.
     surging: Signals,
-    observer: Arc<Observer>,
+    observer: Arc<Observer<Organ>>,
     reading: Mutex<Reading>,
 }
 
@@ -265,10 +349,10 @@ struct Sample {
     filled: Filled,
 }
 
-impl Gauge {
+impl<Organ: Path> Gauge<Organ> {
     /// The gauge of a receptor of that bound: each share of its watch is
     /// worked out here, once, into signals.
-    pub fn new(organ: Organ, watch: Watch, bound: Bound, observer: Arc<Observer>) -> Self {
+    pub fn new(organ: Organ, watch: Watch, bound: Bound, observer: Arc<Observer<Organ>>) -> Self {
         let filled = Filled(0);
         Self {
             organ,
@@ -299,7 +383,7 @@ impl Gauge {
     pub async fn send<Sent>(
         &self,
         sender: &mpsc::Sender<Sent>,
-        asker: Asker,
+        asker: Asker<Organ>,
         sent: Sent,
     ) -> Result<(), mpsc::error::SendError<Sent>> {
         let permit = match sender.try_reserve() {
@@ -328,7 +412,7 @@ impl Gauge {
     async fn held<'sender, Sent>(
         &self,
         sender: &'sender mpsc::Sender<Sent>,
-        wait: Wait,
+        wait: Wait<Organ>,
     ) -> Option<mpsc::Permit<'sender, Sent>> {
         self.observer.report(Observation::Held(wait));
         let held = Instant::now();

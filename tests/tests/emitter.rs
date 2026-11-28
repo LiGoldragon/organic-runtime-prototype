@@ -8,7 +8,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use organic_runtime::trace::{Event, Organ, Step, Trace};
+use note::organism::Organ;
+use organic_runtime::trace::{Event, Record, Step};
 use organic_runtime::{Bound, Carrier, Death, Deliverable, Translating, Unobserved, Unsent};
 use tokio::time::Instant;
 
@@ -51,17 +52,17 @@ impl Translating<emission::Input> for Rehearsing {
 
 /// Builds the seed of a note organism and reads it, recording into one trace.
 struct Probe {
-    trace: Trace,
+    record: Record<Organ>,
     /// Under the introspective build, an observer whose receiver is gone:
     /// every report is dropped and counted.
     #[cfg(feature = "introspective")]
-    observer: std::sync::Arc<organic_runtime::introspective::Observer>,
+    observer: std::sync::Arc<organic_runtime::introspective::Observer<Organ>>,
 }
 
 impl Probe {
     fn new() -> Self {
         Self {
-            trace: Trace::default(),
+            record: Record::default(),
             #[cfg(feature = "introspective")]
             observer: organic_runtime::introspective::Observer::new(
                 Bound::new(1).expect("a bound the queue takes"),
@@ -88,7 +89,7 @@ impl Probe {
     /// The live things given at start beside the seed and the translators.
     fn probes(&self) -> note::organism::Probes {
         note::organism::Probes {
-            trace: self.trace.clone(),
+            trace: self.record.trace(),
             #[cfg(feature = "introspective")]
             observer: self.observer.clone(),
         }
@@ -110,7 +111,7 @@ impl Probe {
         }
     }
 
-    fn event(step: Step) -> Event {
+    fn event(step: Step) -> Event<Organ> {
         Event {
             organ: Organ::Note,
             step,
@@ -151,7 +152,7 @@ impl Probe {
 
     /// The carrier's steps, in order.
     fn carrying(&self) -> Vec<Step> {
-        self.trace
+        self.record
             .events()
             .into_iter()
             .filter(|event| matches!(event.step, Step::Carrying | Step::Carried))
@@ -161,7 +162,7 @@ impl Probe {
 
     /// The steps of dying, in order, the carrier's among them.
     fn dying(&self) -> Vec<Step> {
-        self.trace
+        self.record
             .events()
             .into_iter()
             .filter(|event| !matches!(event.step, Step::Received | Step::Answered | Step::Carrying))
@@ -185,7 +186,7 @@ async fn say_is_answered_before_the_outcome_exists() {
         "Said came after {answered:?}, the translation takes 400 ms"
     );
     assert_eq!(Probe::show(&handle, 0).await.state, State::Flying);
-    assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 0);
+    assert_eq!(probe.record.count(Probe::event(Step::Carried)), 0);
     assert_eq!(Probe::landed(&handle, 0).await, State::Posted);
     assert_eq!(life.stop().await, Death::Stopped);
 }
@@ -202,8 +203,8 @@ async fn the_outcome_enters_by_the_receptor() {
     assert_eq!(Probe::landed(&handle, 1).await, State::Refused);
     // Each outcome was taken out of the receptor as a signal of its own:
     // two Says, two returns, and the Shows.
-    let received = probe.trace.count(Probe::event(Step::Received));
-    let answered = probe.trace.count(Probe::event(Step::Answered));
+    let received = probe.record.count(Probe::event(Step::Received));
+    let answered = probe.record.count(Probe::event(Step::Answered));
     assert_eq!(received - answered, 2, "two returns, answered to nobody");
     assert_eq!(life.stop().await, Death::Stopped);
 }
@@ -294,6 +295,9 @@ enum Returned {
 }
 
 impl Deliverable<Slow, i64> for Returned {
+    /// The carrier records as the note organism.
+    type Organ = Organ;
+
     fn observed(outcome: i64) -> Self {
         Returned::Observed(outcome)
     }
@@ -307,7 +311,7 @@ impl Deliverable<Slow, i64> for Returned {
 #[tokio::test]
 async fn a_saturated_end_yields_the_emission_back() {
     let probe = Probe::new();
-    let trace = probe.trace.clone();
+    let record = probe.record.clone();
     let (receptor_sender, mut receptor) = tokio::sync::mpsc::channel::<Returned>(8);
     let (end, carrier) = Carrier::start::<Slow, Sleeping, Returned>(
         Bound::new(1).expect("a bound the queue takes"),
@@ -315,7 +319,7 @@ async fn a_saturated_end_yields_the_emission_back() {
             duration: Duration::from_millis(150),
         },
         receptor_sender.downgrade(),
-        trace.clone(),
+        record.trace(),
         Organ::Note,
         #[cfg(feature = "introspective")]
         std::sync::Arc::new(organic_runtime::introspective::Gauge::new(
@@ -326,7 +330,7 @@ async fn a_saturated_end_yields_the_emission_back() {
         )),
     );
     assert_eq!(end.send(Slow(1)), Ok(()));
-    trace.reached(Probe::event(Step::Carrying)).await;
+    record.reached(Probe::event(Step::Carrying)).await;
     assert_eq!(end.send(Slow(2)), Ok(()), "queued behind the one in flight");
     let sent = Instant::now();
     assert_eq!(end.send(Slow(3)), Err(Unsent::Saturated(Slow(3))));
@@ -412,7 +416,7 @@ async fn dying_with_a_post_in_flight() {
     Probe::say(&handle, "slow 200 in flight").await;
     Probe::say(&handle, "waiting").await;
     Probe::say(&handle, "also waiting").await;
-    probe.trace.reached(Probe::event(Step::Carrying)).await;
+    probe.record.reached(Probe::event(Step::Carrying)).await;
     assert_eq!(life.stop().await, Death::Stopped);
     assert_eq!(
         probe.dying(),
@@ -427,7 +431,7 @@ async fn dying_with_a_post_in_flight() {
         ]
     );
     assert_eq!(
-        probe.trace.count(Probe::event(Step::Carrying)),
+        probe.record.count(Probe::event(Step::Carrying)),
         1,
         "the waiting were never sent"
     );
@@ -437,7 +441,7 @@ async fn dying_with_a_post_in_flight() {
     let (handle, mut life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     Probe::say(&handle, "slow 200 in flight").await;
     Probe::say(&handle, "waiting").await;
-    probe.trace.reached(Probe::event(Step::Carrying)).await;
+    probe.record.reached(Probe::event(Step::Carrying)).await;
     drop(handle);
     tokio::time::timeout(Duration::from_secs(5), life.dead())
         .await
@@ -560,8 +564,8 @@ async fn two_organisms_each_with_its_own_translator() {
             post(2, "refusing third"),
         ]
     );
-    assert_eq!(posting_probe.trace.count(Probe::event(Step::Carried)), 2);
-    assert_eq!(refusing_probe.trace.count(Probe::event(Step::Carried)), 3);
+    assert_eq!(posting_probe.record.count(Probe::event(Step::Carried)), 2);
+    assert_eq!(refusing_probe.record.count(Probe::event(Step::Carried)), 3);
     assert_eq!(posting_life.stop().await, Death::Stopped);
     assert_eq!(refusing_life.stop().await, Death::Stopped);
 }

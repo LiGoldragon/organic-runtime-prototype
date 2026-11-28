@@ -13,7 +13,7 @@ pub mod introspective;
 #[cfg(any(feature = "trace", feature = "introspective"))]
 mod organ;
 #[cfg(any(feature = "trace", feature = "introspective"))]
-pub use organ::Organ;
+pub use organ::Path;
 #[cfg(feature = "trace")]
 pub mod trace;
 

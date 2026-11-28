@@ -8,22 +8,36 @@ use std::future::Future;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
-use organic_runtime::trace::{Event, Organ, Step, Trace};
-use organic_runtime::{Bound, Death, Refusal};
+use organic_runtime::trace::{Event, Record, Step};
+use organic_runtime::{Bound, Death, Path, Refusal};
 
-/// Builds the seeds of a test, every organism recording into one trace.
-struct Probe {
-    trace: Trace,
+/// Builds the seeds of a test, every organism recording into one record, in
+/// the paths of the organism the test starts, `Top`.
+struct Probe<Top> {
+    record: Record<Top>,
     /// Under the introspective build, an observer whose receiver is gone:
     /// every report is dropped and counted.
     #[cfg(feature = "introspective")]
-    observer: std::sync::Arc<organic_runtime::introspective::Observer>,
+    observer: std::sync::Arc<organic_runtime::introspective::Observer<Top>>,
 }
 
-impl Probe {
+/// A holder of the lock organism: its path of its lock organ.
+trait HoldsLock {
+    const LOCK: Self;
+}
+
+impl HoldsLock for flow::organism::Organ {
+    const LOCK: Self = Self::Lock(lock::organism::Organ::Lock);
+}
+
+impl HoldsLock for fault::organism::Organ {
+    const LOCK: Self = Self::Lock(lock::organism::Organ::Lock);
+}
+
+impl<Top: Path> Probe<Top> {
     fn new() -> Self {
         Self {
-            trace: Trace::default(),
+            record: Record::default(),
             #[cfg(feature = "introspective")]
             observer: organic_runtime::introspective::Observer::new(
                 Bound::new(1).expect("a bound the queue takes"),
@@ -77,32 +91,6 @@ impl Probe {
         }
     }
 
-    /// The live things given at start: every organism records into the
-    /// one trace.
-    fn lock_probes(&self) -> lock::organism::Probes {
-        lock::organism::Probes {
-            trace: self.trace.clone(),
-            #[cfg(feature = "introspective")]
-            observer: self.observer.clone(),
-        }
-    }
-
-    fn flow_probes(&self) -> flow::organism::Probes {
-        flow::organism::Probes {
-            trace: self.trace.clone(),
-            #[cfg(feature = "introspective")]
-            observer: self.observer.clone(),
-        }
-    }
-
-    fn fault_probes(&self) -> fault::organism::Probes {
-        fault::organism::Probes {
-            trace: self.trace.clone(),
-            #[cfg(feature = "introspective")]
-            observer: self.observer.clone(),
-        }
-    }
-
     /// Under the introspective build, a watch that reports nothing these
     /// tests read.
     #[cfg(feature = "introspective")]
@@ -120,8 +108,8 @@ impl Probe {
     }
 
     /// The steps of dying, every organism's, in the order they were taken.
-    fn dying(&self) -> Vec<Event> {
-        self.trace
+    fn dying(&self) -> Vec<Event<Top>> {
+        self.record
             .events()
             .into_iter()
             .filter(|event| !matches!(event.step, Step::Received | Step::Answered))
@@ -129,8 +117,8 @@ impl Probe {
     }
 
     /// Every step of one organism, in order.
-    fn steps(&self, organ: Organ) -> Vec<Step> {
-        self.trace
+    fn steps(&self, organ: Top) -> Vec<Step> {
+        self.record
             .events()
             .into_iter()
             .filter(|event| event.organ == organ)
@@ -138,38 +126,23 @@ impl Probe {
             .collect()
     }
 
-    /// Polls a future once, without yielding to the organisms.
-    async fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-        let mut future = Some(future);
-        std::future::poll_fn(|context| {
-            Poll::Ready(future.take().expect("polled once").poll(context))
-        })
-        .await
-    }
-
-    fn lock_name(name: &str) -> lock::signal::LockName {
-        lock::signal::LockName(name.to_owned())
-    }
-
-    fn flow_name(name: &str) -> flow::signal::FlowName {
-        flow::signal::FlowName(name.to_owned())
-    }
-
-    fn event(organ: Organ, step: Step) -> Event {
+    fn event(organ: Top, step: Step) -> Event<Top> {
         Event { organ, step }
     }
+}
 
+impl<Top: Path + HoldsLock> Probe<Top> {
     /// The order of dying of a holder and its lock organ, the holder dying
     /// as `death` with `drained` signals still queued.
-    fn ordered_dying(holder: Organ, drained: i64, death: Death) -> Vec<Event> {
+    fn ordered_dying(holder: Top, drained: i64, death: Death) -> Vec<Event<Top>> {
         vec![
             Self::event(holder, Step::ReceptorClosed),
             Self::event(holder, Step::Drained(drained)),
-            Self::event(Organ::Lock, Step::ReceptorClosed),
-            Self::event(Organ::Lock, Step::Drained(0)),
-            Self::event(Organ::Lock, Step::MemoryDropped),
-            Self::event(Organ::Lock, Step::DeathYielded(Death::Stopped)),
-            Self::event(Organ::Lock, Step::DeathObserved(Death::Stopped)),
+            Self::event(Top::LOCK, Step::ReceptorClosed),
+            Self::event(Top::LOCK, Step::Drained(0)),
+            Self::event(Top::LOCK, Step::MemoryDropped),
+            Self::event(Top::LOCK, Step::DeathYielded(Death::Stopped)),
+            Self::event(Top::LOCK, Step::DeathObserved(Death::Stopped)),
             Self::event(holder, Step::OrgansStopped),
             Self::event(holder, Step::MemoryDropped),
             Self::event(holder, Step::DeathYielded(death)),
@@ -178,24 +151,78 @@ impl Probe {
     }
 }
 
+impl Probe<lock::organism::Organ> {
+    /// The live things given at start: the lock organism records into
+    /// the record and gives its organs traces within its own.
+    fn lock_probes(&self) -> lock::organism::Probes {
+        lock::organism::Probes {
+            trace: self.record.trace(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+}
+
+impl Probe<flow::organism::Organ> {
+    /// The live things given at start: the flow organism records into
+    /// the record and gives its organs traces within its own.
+    fn flow_probes(&self) -> flow::organism::Probes {
+        flow::organism::Probes {
+            trace: self.record.trace(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+}
+
+impl Probe<fault::organism::Organ> {
+    /// The live things given at start: the fault organism records into
+    /// the record and gives its organs traces within its own.
+    fn fault_probes(&self) -> fault::organism::Probes {
+        fault::organism::Probes {
+            trace: self.record.trace(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+}
+
+/// Polls a future once, without yielding to the organisms.
+async fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    let mut future = Some(future);
+    std::future::poll_fn(|context| {
+        Poll::Ready(future.take().expect("polled once").poll(context))
+    })
+    .await
+}
+
+fn lock_name(name: &str) -> lock::signal::LockName {
+    lock::signal::LockName(name.to_owned())
+}
+
+fn flow_name(name: &str) -> flow::signal::FlowName {
+    flow::signal::FlowName(name.to_owned())
+}
+
 /// 1. A saturated receptor holds its sender, and the sender goes on when a
 /// signal is taken out.
 #[tokio::test]
 async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
+    use lock::organism::Organ;
     use lock::signal::{Input, Output};
 
     // Held, and proved held: a held sender that gives up leaves no signal behind.
     let probe = Probe::new();
     let (handle, life) = lock::organism::Organism::start(probe.lock_seed(1, 0), probe.lock_probes());
-    let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
-    assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
+    let mut queued = pin!(handle.ask(Input::Lock(lock_name("queued"))));
+    assert!(poll_once(queued.as_mut()).await.is_pending());
     {
-        let mut held = pin!(handle.ask(Input::Lock(Probe::lock_name("held"))));
-        assert!(Probe::poll_once(held.as_mut()).await.is_pending());
+        let mut held = pin!(handle.ask(Input::Lock(lock_name("held"))));
+        assert!(poll_once(held.as_mut()).await.is_pending());
     }
     assert_eq!(queued.await, Ok(Output::Locked(lock::signal::LockId(0))));
     assert_eq!(
-        handle.ask(Input::Lock(Probe::lock_name("after"))).await,
+        handle.ask(Input::Lock(lock_name("after"))).await,
         Ok(Output::Locked(lock::signal::LockId(1))),
         "the held signal never entered the receptor"
     );
@@ -204,15 +231,15 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
     // The same, with room for both: a queued sender that gives up leaves its signal.
     let probe = Probe::new();
     let (handle, life) = lock::organism::Organism::start(probe.lock_seed(2, 0), probe.lock_probes());
-    let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
-    assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
+    let mut queued = pin!(handle.ask(Input::Lock(lock_name("queued"))));
+    assert!(poll_once(queued.as_mut()).await.is_pending());
     {
-        let mut also_queued = pin!(handle.ask(Input::Lock(Probe::lock_name("also queued"))));
-        assert!(Probe::poll_once(also_queued.as_mut()).await.is_pending());
+        let mut also_queued = pin!(handle.ask(Input::Lock(lock_name("also queued"))));
+        assert!(poll_once(also_queued.as_mut()).await.is_pending());
     }
     assert_eq!(queued.await, Ok(Output::Locked(lock::signal::LockId(0))));
     assert_eq!(
-        handle.ask(Input::Lock(Probe::lock_name("after"))).await,
+        handle.ask(Input::Lock(lock_name("after"))).await,
         Ok(Output::Locked(lock::signal::LockId(2))),
         "a queued signal is taken out though its sender left"
     );
@@ -221,12 +248,12 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
     // A held sender goes on once a signal is taken out.
     let probe = Probe::new();
     let (handle, life) = lock::organism::Organism::start(probe.lock_seed(1, 0), probe.lock_probes());
-    let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
-    let mut held = pin!(handle.ask(Input::Lock(Probe::lock_name("held"))));
-    assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
-    assert!(Probe::poll_once(held.as_mut()).await.is_pending());
+    let mut queued = pin!(handle.ask(Input::Lock(lock_name("queued"))));
+    let mut held = pin!(handle.ask(Input::Lock(lock_name("held"))));
+    assert!(poll_once(queued.as_mut()).await.is_pending());
+    assert!(poll_once(held.as_mut()).await.is_pending());
     probe
-        .trace
+        .record
         .reached(Probe::event(Organ::Lock, Step::Received))
         .await;
     assert_eq!(held.await, Ok(Output::Locked(lock::signal::LockId(1))));
@@ -238,16 +265,18 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
 /// answers Opened; no handle from the organ to its holder exists in the types.
 #[tokio::test]
 async fn open_waits_downward_on_the_lock_organism() {
+    use flow::organism::Organ;
+
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
     let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
     assert_eq!(
-        handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
-        Ok(Output::Opened(Probe::flow_name("alpha")))
+        handle.ask(Input::Open(flow_name("alpha"))).await,
+        Ok(Output::Opened(flow_name("alpha")))
     );
-    let answering: Vec<Event> = probe
-        .trace
+    let answering: Vec<Event<Organ>> = probe
+        .record
         .events()
         .into_iter()
         .filter(|event| matches!(event.step, Step::Received | Step::Answered))
@@ -256,8 +285,8 @@ async fn open_waits_downward_on_the_lock_organism() {
         answering,
         vec![
             Probe::event(Organ::Flow, Step::Received),
-            Probe::event(Organ::Lock, Step::Received),
-            Probe::event(Organ::Lock, Step::Answered),
+            Probe::event(Organ::LOCK, Step::Received),
+            Probe::event(Organ::LOCK, Step::Answered),
             Probe::event(Organ::Flow, Step::Answered),
         ],
         "the flow organism's answer waits on its organ's"
@@ -285,6 +314,8 @@ async fn open_waits_downward_on_the_lock_organism() {
 /// the organ does not hold is closed, and answered Refused.
 #[tokio::test]
 async fn close_releases_the_lock_in_the_organ() {
+    use flow::organism::Organ;
+
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
@@ -292,36 +323,36 @@ async fn close_releases_the_lock_in_the_organ() {
         64,
         0,
         flow::matrix::Flows(vec![flow::matrix::Flow {
-            flow_name: Probe::flow_name("ghost"),
+            flow_name: flow_name("ghost"),
             lock_id: lock::signal::LockId(7),
         }]),
     ), probe.flow_probes());
     assert_eq!(
-        handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
-        Ok(Output::Opened(Probe::flow_name("alpha")))
+        handle.ask(Input::Open(flow_name("alpha"))).await,
+        Ok(Output::Opened(flow_name("alpha")))
     );
     assert_eq!(
-        handle.ask(Input::Close(Probe::flow_name("alpha"))).await,
-        Ok(Output::Closed(Probe::flow_name("alpha"))),
+        handle.ask(Input::Close(flow_name("alpha"))).await,
+        Ok(Output::Closed(flow_name("alpha"))),
         "the organ answered Released: the lock is no longer held"
     );
     assert_eq!(
-        handle.ask(Input::Close(Probe::flow_name("alpha"))).await,
-        Ok(Output::Refused(Probe::flow_name("alpha"))),
+        handle.ask(Input::Close(flow_name("alpha"))).await,
+        Ok(Output::Refused(flow_name("alpha"))),
         "the flow is gone"
     );
     assert_eq!(
-        handle.ask(Input::Close(Probe::flow_name("ghost"))).await,
-        Ok(Output::Refused(Probe::flow_name("ghost"))),
+        handle.ask(Input::Close(flow_name("ghost"))).await,
+        Ok(Output::Refused(flow_name("ghost"))),
         "the organ answered Unknown: it held no lock 7"
     );
     assert_eq!(
-        handle.ask(Input::Close(Probe::flow_name("ghost"))).await,
-        Ok(Output::Refused(Probe::flow_name("ghost"))),
+        handle.ask(Input::Close(flow_name("ghost"))).await,
+        Ok(Output::Refused(flow_name("ghost"))),
         "the ghost was removed though its lock was not released"
     );
     assert_eq!(
-        probe.steps(Organ::Lock),
+        probe.steps(Organ::LOCK),
         vec![
             Step::Received,
             Step::Answered,
@@ -340,28 +371,30 @@ async fn close_releases_the_lock_in_the_organ() {
 /// and only then the death is yielded, Stopped.
 #[tokio::test]
 async fn a_stop_dies_in_order() {
+    use flow::organism::Organ;
+
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
     let (handle, life) = flow::organism::Organism::start(probe.flow_seed(1, 0), probe.flow_probes());
     assert_eq!(
-        handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
-        Ok(Output::Opened(Probe::flow_name("alpha")))
+        handle.ask(Input::Open(flow_name("alpha"))).await,
+        Ok(Output::Opened(flow_name("alpha")))
     );
-    let mut queued = pin!(handle.ask(Input::Open(Probe::flow_name("queued"))));
-    let mut held = pin!(handle.ask(Input::Open(Probe::flow_name("held"))));
-    assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
-    assert!(Probe::poll_once(held.as_mut()).await.is_pending());
+    let mut queued = pin!(handle.ask(Input::Open(flow_name("queued"))));
+    let mut held = pin!(handle.ask(Input::Open(flow_name("held"))));
+    assert!(poll_once(queued.as_mut()).await.is_pending());
+    assert!(poll_once(held.as_mut()).await.is_pending());
 
     assert_eq!(life.stop().await, Death::Stopped);
 
     // Answered before the death was yielded: one poll finds each answer there.
     assert_eq!(
-        Probe::poll_once(queued.as_mut()).await,
+        poll_once(queued.as_mut()).await,
         Poll::Ready(Err(flow::organism::Dead))
     );
     assert_eq!(
-        Probe::poll_once(held.as_mut()).await,
+        poll_once(held.as_mut()).await,
         Poll::Ready(Err(flow::organism::Dead))
     );
     assert_eq!(
@@ -374,6 +407,8 @@ async fn a_stop_dies_in_order() {
 /// without stop: the same.
 #[tokio::test]
 async fn an_unreachable_organism_dies_stopped() {
+    use flow::organism::Organ;
+
     use flow::signal::Input;
 
     // Every handle dropped; the death is learned before any stop is sent.
@@ -394,14 +429,14 @@ async fn an_unreachable_organism_dies_stopped() {
     let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
     drop(life);
     probe
-        .trace
+        .record
         .reached(Probe::event(
             Organ::Flow,
             Step::DeathYielded(Death::Stopped),
         ))
         .await;
     assert_eq!(
-        handle.ask(Input::Open(Probe::flow_name("late"))).await,
+        handle.ask(Input::Open(flow_name("late"))).await,
         Err(flow::organism::Dead)
     );
     let mut dying = Probe::ordered_dying(Organ::Flow, 0, Death::Stopped);
@@ -414,13 +449,15 @@ async fn an_unreachable_organism_dies_stopped() {
 /// Integer, its `lock` body overflows.
 #[tokio::test]
 async fn an_organ_dying_kills_its_holder_failed() {
+    use flow::organism::Organ;
+
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
     let (handle, mut life) = flow::organism::Organism::start(probe.flow_seed(64, i64::MAX), probe.flow_probes());
     assert_eq!(
-        handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
-        Ok(Output::Refused(Probe::flow_name("alpha"))),
+        handle.ask(Input::Open(flow_name("alpha"))).await,
+        Ok(Output::Refused(flow_name("alpha"))),
         "the organ died while the body waited on it"
     );
     life.dead().await;
@@ -428,11 +465,11 @@ async fn an_organ_dying_kills_its_holder_failed() {
     assert_eq!(
         probe.dying(),
         vec![
-            Probe::event(Organ::Lock, Step::ReceptorClosed),
-            Probe::event(Organ::Lock, Step::Drained(0)),
-            Probe::event(Organ::Lock, Step::MemoryDropped),
-            Probe::event(Organ::Lock, Step::DeathYielded(Death::Failed)),
-            Probe::event(Organ::Lock, Step::DeathObserved(Death::Failed)),
+            Probe::event(Organ::LOCK, Step::ReceptorClosed),
+            Probe::event(Organ::LOCK, Step::Drained(0)),
+            Probe::event(Organ::LOCK, Step::MemoryDropped),
+            Probe::event(Organ::LOCK, Step::DeathYielded(Death::Failed)),
+            Probe::event(Organ::LOCK, Step::DeathObserved(Death::Failed)),
             Probe::event(Organ::Flow, Step::ReceptorClosed),
             Probe::event(Organ::Flow, Step::Drained(0)),
             Probe::event(Organ::Flow, Step::OrgansStopped),
@@ -462,20 +499,22 @@ async fn an_organ_dying_kills_its_holder_failed() {
 /// queued behind it and one held.
 #[tokio::test]
 async fn a_body_panicking_dies_in_order() {
+    use fault::organism::Organ;
+
     use fault::signal::{Input, Output};
 
     let probe = Probe::new();
     let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2), probe.fault_probes());
     assert_eq!(
-        handle.ask(Input::Lock(Probe::lock_name("alpha"))).await,
+        handle.ask(Input::Lock(lock_name("alpha"))).await,
         Ok(Output::Locked(lock::signal::LockId(0)))
     );
     let mut failing = pin!(handle.ask(Input::Fail));
-    let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
-    let mut held = pin!(handle.ask(Input::Lock(Probe::lock_name("held"))));
-    assert!(Probe::poll_once(failing.as_mut()).await.is_pending());
-    assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
-    assert!(Probe::poll_once(held.as_mut()).await.is_pending());
+    let mut queued = pin!(handle.ask(Input::Lock(lock_name("queued"))));
+    let mut held = pin!(handle.ask(Input::Lock(lock_name("held"))));
+    assert!(poll_once(failing.as_mut()).await.is_pending());
+    assert!(poll_once(queued.as_mut()).await.is_pending());
+    assert!(poll_once(held.as_mut()).await.is_pending());
 
     life.dead().await;
     let observed = probe.dying();
@@ -485,7 +524,7 @@ async fn a_body_panicking_dies_in_order() {
         ("held", held.as_mut()),
     ] {
         assert_eq!(
-            Probe::poll_once(sender).await,
+            poll_once(sender).await,
             Poll::Ready(Err(fault::organism::Dead)),
             "the {name} sender is answered Dead before the death is learned"
         );
@@ -512,11 +551,11 @@ async fn the_order_of_dying_holds_across_threads() {
         let probe = Probe::new();
         let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
         assert_eq!(
-            handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
-            Ok(Output::Opened(Probe::flow_name("alpha")))
+            handle.ask(Input::Open(flow_name("alpha"))).await,
+            Ok(Output::Opened(flow_name("alpha")))
         );
         assert_eq!(life.stop().await, Death::Stopped);
-        if probe.dying() != Probe::ordered_dying(Organ::Flow, 0, Death::Stopped) {
+        if probe.dying() != Probe::ordered_dying(flow::organism::Organ::Flow, 0, Death::Stopped) {
             stop_misordered += 1;
         }
 
@@ -524,7 +563,7 @@ async fn the_order_of_dying_holds_across_threads() {
         let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2), probe.fault_probes());
         let _ = handle.ask(fault::signal::Input::Fail).await;
         life.dead().await;
-        if probe.dying() != Probe::ordered_dying(Organ::Fault, 0, Death::Failed) {
+        if probe.dying() != Probe::ordered_dying(fault::organism::Organ::Fault, 0, Death::Failed) {
             panic_misordered += 1;
         }
     }
@@ -554,7 +593,7 @@ async fn a_bound_the_queue_cannot_take_is_refused() {
     let (handle, life) = lock::organism::Organism::start(probe.lock_seed(largest, 0), probe.lock_probes());
     assert_eq!(
         handle
-            .ask(lock::signal::Input::Lock(Probe::lock_name("largest")))
+            .ask(lock::signal::Input::Lock(lock_name("largest")))
             .await,
         Ok(lock::signal::Output::Locked(lock::signal::LockId(0)))
     );

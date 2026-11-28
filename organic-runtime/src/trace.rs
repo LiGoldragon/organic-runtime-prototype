@@ -2,17 +2,15 @@
 //! only under the `trace` feature, which only the tests enable; an ordinary
 //! build holds none of it. It is not the introspective build (the
 //! `introspective` feature, in `introspective.rs`): it is the least the
-//! tests need to see an order, and the two share nothing but `Organ`.
+//! tests need to see an order, and the two share nothing but the path of
+//! an organ, each organism's own `Organ`.
 
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
 use crate::Death;
-
-/// Which organism a step was taken by: the one `Organ`, shared with the
-/// introspective build.
-pub use crate::organ::Organ;
+use crate::organ::Path;
 
 /// What an organism did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,44 +39,76 @@ pub enum Step {
     DeathObserved(Death),
 }
 
+/// A step, and the organism that took it, as a path from the top organism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Event {
+pub struct Event<Organ> {
     pub organ: Organ,
     pub step: Step,
 }
 
-/// One record of events, shared by every organism of a test.
-#[derive(Clone, Default)]
-pub struct Trace {
-    events: Arc<Mutex<Vec<Event>>>,
-    recorded: Arc<Notify>,
+/// One record of events, read by the test: every organism of a test records
+/// into it, each through its trace.
+pub struct Record<Organ> {
+    store: Arc<Store<Organ>>,
 }
 
-impl Trace {
-    pub fn record(&self, organ: Organ, step: Step) {
-        self.events
-            .lock()
-            .expect("the trace is never poisoned")
-            .push(Event { organ, step });
-        self.recorded.notify_waiters();
+struct Store<Organ> {
+    events: Mutex<Vec<Event<Organ>>>,
+    recorded: Notify,
+}
+
+impl<Organ> Default for Record<Organ> {
+    fn default() -> Self {
+        Self {
+            store: Arc::new(Store {
+                events: Mutex::new(Vec::new()),
+                recorded: Notify::new(),
+            }),
+        }
+    }
+}
+
+impl<Organ> Clone for Record<Organ> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+        }
+    }
+}
+
+impl<Organ: Path> Record<Organ> {
+    /// The trace that records into this record: the top organism's.
+    pub fn trace(&self) -> Trace<Organ> {
+        let store = Arc::clone(&self.store);
+        Trace {
+            recording: Arc::new(move |organ, step| {
+                store
+                    .events
+                    .lock()
+                    .expect("the record is never poisoned")
+                    .push(Event { organ, step });
+                store.recorded.notify_waiters();
+            }),
+        }
     }
 
-    pub fn events(&self) -> Vec<Event> {
-        self.events
+    pub fn events(&self) -> Vec<Event<Organ>> {
+        self.store
+            .events
             .lock()
-            .expect("the trace is never poisoned")
+            .expect("the record is never poisoned")
             .clone()
     }
 
     /// Waits until the event has been recorded.
-    pub async fn reached(&self, event: Event) {
+    pub async fn reached(&self, event: Event<Organ>) {
         self.reached_times(event, 1).await;
     }
 
     /// Waits until the event has been recorded `times` times.
-    pub async fn reached_times(&self, event: Event, times: usize) {
+    pub async fn reached_times(&self, event: Event<Organ>, times: usize) {
         loop {
-            let recorded = self.recorded.notified();
+            let recorded = self.store.recorded.notified();
             tokio::pin!(recorded);
             recorded.as_mut().enable();
             if self.count(event) >= times {
@@ -88,29 +118,59 @@ impl Trace {
         }
     }
 
-    pub fn count(&self, event: Event) -> usize {
+    pub fn count(&self, event: Event<Organ>) -> usize {
         self.events()
             .iter()
             .filter(|recorded| **recorded == event)
             .count()
     }
+}
 
-    pub fn witness(&self, organ: Organ, step: Step) -> Witness {
+/// Where an organism records its steps, in its own paths: into the record,
+/// or into its holder's trace, its path carried into the holder's.
+pub struct Trace<Organ> {
+    recording: Arc<dyn Fn(Organ, Step) + Send + Sync>,
+}
+
+impl<Organ> Clone for Trace<Organ> {
+    fn clone(&self) -> Self {
+        Self {
+            recording: Arc::clone(&self.recording),
+        }
+    }
+}
+
+impl<Organ: Path> Trace<Organ> {
+    pub fn record(&self, organ: Organ, step: Step) {
+        (self.recording)(organ, step);
+    }
+
+    pub fn witness(&self, organ: Organ, step: Step) -> Witness<Organ> {
         Witness {
             trace: self.clone(),
             event: Event { organ, step },
+        }
+    }
+
+    /// The trace a holder hands an organ: what the organ records reaches
+    /// this trace with the organ's path carried into the holder's, as
+    /// `Organ::Lock(step's organ)`.
+    pub fn within<Inner: Path>(&self, path: fn(Inner) -> Organ) -> Trace<Inner> {
+        let holder = self.clone();
+        Trace {
+            recording: Arc::new(move |organ, step| holder.record(path(organ), step)),
         }
     }
 }
 
 /// Records its event when it is dropped: placed beside what it witnesses,
 /// it records that drop on an unwinding as on an ordinary return.
-pub struct Witness {
-    trace: Trace,
-    event: Event,
+pub struct Witness<Organ: Path> {
+    trace: Trace<Organ>,
+    event: Event<Organ>,
 }
 
-impl Drop for Witness {
+impl<Organ: Path> Drop for Witness<Organ> {
     fn drop(&mut self) {
         self.trace.record(self.event.organ, self.event.step);
     }
