@@ -154,7 +154,9 @@ Filling at half and at three quarters of the bound; Surging at a quarter of
 it more within 100 milliseconds; HeldLong at 500 milliseconds. A level and
 the rise are each a `Share`, part then whole, refused where the seed is
 read (`ShareRefusal`) if the whole is below one or the part is not between
-one and the whole. The `Signals` each stands for are worked out once at
+one and the whole. A time, the surge's and the hold's, is a
+`Milliseconds`, refused where the seed is read (`MillisecondsRefusal`) if
+it is negative. The `Signals` each stands for are worked out once at
 start, by the `Gauge`, from that organism's bound, rounded up; so one
 `Watch` serves organisms of any bound. `Filled` stays a count.
 

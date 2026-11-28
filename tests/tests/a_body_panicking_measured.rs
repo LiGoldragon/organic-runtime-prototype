@@ -58,9 +58,9 @@ impl Measure {
             surge: Surge {
                 // The whole bound more within no time: no surge.
                 rise: Rise(Share::new(1, 1).expect("a share")),
-                milliseconds: Milliseconds(0),
+                milliseconds: Milliseconds::new(0).expect("a count of milliseconds"),
             },
-            milliseconds: Milliseconds(i64::MAX),
+            milliseconds: Milliseconds::new(i64::MAX).expect("a count of milliseconds"),
         }
     }
 

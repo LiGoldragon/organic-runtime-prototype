@@ -34,6 +34,9 @@
 //! { [ { 1 2 } { 3 4 } ] { { 1 4 } 100 } 500 }
 //! ```
 //!
+//! A share and a count of milliseconds are each checked where the seed is
+//! read: a share that is none and a negative count are refused.
+//!
 //! The number of signals each share stands for is worked out once at
 //! start, from that organism's bound, rounded up: a share of a bound of 64
 //! at { 1 2 } is 32 signals; of a bound of 3, 2.
@@ -62,16 +65,44 @@ use crate::organ::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Filled(pub i64);
 
+/// A count of milliseconds. Its Integer is private and checked where the
+/// seed is read, so a watch cannot hold a time that is none: it is zero at
+/// least.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Milliseconds(pub i64);
+pub struct Milliseconds {
+    count: i64,
+}
+
+/// Why an Integer is not a count of milliseconds. Tentative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MillisecondsRefusal {
+    /// A count of milliseconds is zero at least.
+    Negative(i64),
+}
 
 impl Milliseconds {
-    pub fn duration(&self) -> Duration {
-        Duration::from_millis(u64::try_from(self.0).unwrap_or(0))
+    pub fn new(count: i64) -> Result<Self, MillisecondsRefusal> {
+        if count < 0 {
+            Err(MillisecondsRefusal::Negative(count))
+        } else {
+            Ok(Self { count })
+        }
     }
 
+    pub fn count(&self) -> i64 {
+        self.count
+    }
+
+    /// The count is zero at least, so its magnitude is the count itself.
+    pub fn duration(&self) -> Duration {
+        Duration::from_millis(self.count.unsigned_abs())
+    }
+
+    /// A duration measured, held at the largest count where it is longer.
     fn of(duration: Duration) -> Self {
-        Self(i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        Self {
+            count: i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
+        }
     }
 }
 

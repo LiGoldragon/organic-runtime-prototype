@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use organic_runtime::introspective::{
     Asker, Dropped, Filled, Filling_Data, HeldLong_Data, Level, Milliseconds, Observation,
-    Observer, Rise, Share, ShareRefusal, Signals, Surge, Surging_Data, Wait, Watch,
+    MillisecondsRefusal, Observer, Rise, Share, ShareRefusal, Signals, Surge, Surging_Data, Wait, Watch,
 };
 use organic_runtime::trace::Record;
 use organic_runtime::{Bound, Death, Path};
@@ -120,10 +120,14 @@ fn quiet() -> Watch {
         level_vector: Vec::new(),
         surge: Surge {
             rise: Rise(share(1, 1)),
-            milliseconds: Milliseconds(0),
+            milliseconds: milliseconds(0),
         },
-        milliseconds: Milliseconds(i64::MAX),
+        milliseconds: milliseconds(i64::MAX),
     }
+}
+
+fn milliseconds(count: i64) -> Milliseconds {
+    Milliseconds::new(count).expect("a count of milliseconds")
 }
 
 fn share(part: i64, whole: i64) -> Share {
@@ -146,15 +150,15 @@ fn surge(rise: (i64, i64), within: i64) -> Watch {
     Watch {
         surge: Surge {
             rise: Rise(share(rise.0, rise.1)),
-            milliseconds: Milliseconds(within),
+            milliseconds: milliseconds(within),
         },
         ..quiet()
     }
 }
 
-fn held_long(milliseconds: i64) -> Watch {
+fn held_long(count: i64) -> Watch {
     Watch {
-        milliseconds: Milliseconds(milliseconds),
+        milliseconds: milliseconds(count),
         ..quiet()
     }
 }
@@ -284,7 +288,7 @@ async fn surging_when_the_queue_rises_fast_and_not_when_slowly() {
         vec![Observation::Surging(Surging_Data {
             organ: Organ::Fault,
             filled: Filled(32),
-            milliseconds: Milliseconds(0),
+            milliseconds: milliseconds(0),
         })]
     );
     drop(asking);
@@ -359,7 +363,7 @@ async fn held_by_its_organ_and_held_long_past_the_watched_time() {
         held_long,
         Observation::HeldLong(HeldLong_Data {
             wait: from_outside,
-            milliseconds: Milliseconds(500),
+            milliseconds: milliseconds(500),
         })
     );
     assert_eq!(life.stop().await, Death::Stopped);
@@ -464,4 +468,23 @@ fn a_share_that_is_none_is_refused() {
     assert_eq!(signals(1, i64::MAX, 1), Signals(1), "one at least");
     assert_eq!(signals(i64::MAX, i64::MAX, largest), Signals(largest), "the bound at most");
     assert_eq!(signals(i64::MAX - 1, i64::MAX, largest), Signals(largest));
+}
+
+/// A count of milliseconds is refused where the seed is read if it is
+/// negative, as a share that is none is: a watch cannot hold a hold or a
+/// surge time below zero. Zero and the largest Integer are counts.
+#[test]
+fn a_negative_milliseconds_is_refused() {
+    assert_eq!(Milliseconds::new(-1), Err(MillisecondsRefusal::Negative(-1)));
+    assert_eq!(
+        Milliseconds::new(i64::MIN),
+        Err(MillisecondsRefusal::Negative(i64::MIN))
+    );
+    assert_eq!(milliseconds(0).count(), 0);
+    assert_eq!(milliseconds(0).duration(), Duration::ZERO);
+    assert_eq!(milliseconds(500).duration(), Duration::from_millis(500));
+    assert_eq!(
+        milliseconds(i64::MAX).duration(),
+        Duration::from_millis(i64::MAX as u64)
+    );
 }
