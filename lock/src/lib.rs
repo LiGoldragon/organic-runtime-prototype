@@ -96,10 +96,17 @@ pub mod organism {
     pub struct Seed {
         pub memory: Memory,
         pub bound: Bound,
-        #[cfg(feature = "trace")]
-        pub trace: Trace,
         #[cfg(feature = "introspective")]
         pub watch: Watch,
+    }
+
+    /// The live things given at start beside the seed: the trace it records
+    /// into and the observer it reports to. They are live, not data, so they
+    /// are no part of the seed, which is read from a datom. An ordinary build
+    /// holds none of them, and this holds nothing.
+    pub struct Probes {
+        #[cfg(feature = "trace")]
+        pub trace: Trace,
         #[cfg(feature = "introspective")]
         pub observer: Arc<Observer>,
     }
@@ -149,19 +156,25 @@ pub mod organism {
     }
 
     impl Organism {
-        pub fn start(seed: Seed) -> (Handle, Life) {
+        pub fn start(seed: Seed, probes: Probes) -> (Handle, Life) {
+            let Probes {
+                #[cfg(feature = "trace")]
+                trace,
+                #[cfg(feature = "introspective")]
+                observer,
+            } = probes;
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
-            let gauge = Arc::new(Gauge::new(Organ::Lock, seed.watch, seed.observer));
+            let gauge = Arc::new(Gauge::new(Organ::Lock, seed.watch, observer));
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,
                 stopped,
                 memory: seed.memory,
                 #[cfg(feature = "trace")]
-                memory_witness: seed.trace.witness(Organ::Lock, Step::MemoryDropped),
+                memory_witness: trace.witness(Organ::Lock, Step::MemoryDropped),
                 #[cfg(feature = "trace")]
-                trace: seed.trace.clone(),
+                trace: trace.clone(),
                 #[cfg(feature = "introspective")]
                 gauge: Arc::clone(&gauge),
             };
@@ -179,7 +192,7 @@ pub mod organism {
                     task,
                     death: None,
                     #[cfg(feature = "trace")]
-                    trace: seed.trace,
+                    trace,
                 },
             )
         }

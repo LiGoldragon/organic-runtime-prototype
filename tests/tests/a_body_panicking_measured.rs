@@ -29,15 +29,19 @@ impl Measure {
                     },
                 },
                 bound: Bound::new(64).expect("a bound the queue takes"),
-                trace: self.trace.clone(),
                 #[cfg(feature = "introspective")]
                 watch: Self::watch(),
-                #[cfg(feature = "introspective")]
-                observer: self.observer.clone(),
             },
-            trace: self.trace.clone(),
             #[cfg(feature = "introspective")]
             watch: Self::watch(),
+        }
+    }
+
+    /// The live things given at start; the fault organism gives its organ
+    /// the same.
+    fn probes(&self) -> fault::organism::Probes {
+        fault::organism::Probes {
+            trace: self.trace.clone(),
             #[cfg(feature = "introspective")]
             observer: self.observer.clone(),
         }
@@ -78,7 +82,7 @@ async fn a_body_panicking_measured() {
             )
             .0,
         };
-        let (handle, mut life) = fault::organism::Organism::start(measure.seed());
+        let (handle, mut life) = fault::organism::Organism::start(measure.seed(), measure.probes());
         let _ = handle.ask(fault::signal::Input::Fail).await;
         life.dead().await;
         let events = measure.trace.events();

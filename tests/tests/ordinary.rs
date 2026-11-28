@@ -10,8 +10,10 @@
 //! both are glob-imported. Were the runtime to hold an `introspective`
 //! module, the name would be ambiguous between the two globs and this file
 //! would be refused (E0659). The seeds are written out with exactly their
-//! ordinary fields, so a seed holding a Watch or an Observer would be
-//! refused too (E0063).
+//! ordinary fields, so a seed holding a Watch would be refused too (E0063);
+//! and the live things given at start, `Probes`, with the trace alone, which
+//! these tests turn on, so `Probes` holding an Observer would be refused the
+//! same way.
 
 #![cfg(not(feature = "introspective"))]
 
@@ -45,7 +47,6 @@ fn lock_seed() -> lock::organism::Seed {
             },
         },
         bound: bound(),
-        trace: Trace::default(),
     }
 }
 
@@ -59,7 +60,6 @@ fn the_ordinary_build_holds_none_of_it() {
             },
             bound: bound(),
             lock: lock_seed(),
-            trace: Trace::default(),
         },
         fault::organism::Seed {
             memory: fault::matrix::Memory {
@@ -67,7 +67,6 @@ fn the_ordinary_build_holds_none_of_it() {
             },
             bound: bound(),
             lock: lock_seed(),
-            trace: Trace::default(),
         },
         note::organism::Seed {
             memory: note::matrix::Memory {
@@ -78,9 +77,28 @@ fn the_ordinary_build_holds_none_of_it() {
             },
             bound: bound(),
             emission: bound(),
-            trace: Trace::default(),
         },
     );
+    // The live things given at start hold the trace alone, which only these
+    // tests turn on: no observer, and nothing else beside it.
+    let trace = Trace::default();
+    let _probes = (
+        lock::organism::Probes {
+            trace: trace.clone(),
+        },
+        flow::organism::Probes {
+            trace: trace.clone(),
+        },
+        fault::organism::Probes {
+            trace: trace.clone(),
+        },
+        note::organism::Probes { trace },
+    );
+    let trace = std::mem::size_of::<Trace>();
+    assert_eq!(std::mem::size_of::<lock::organism::Probes>(), trace);
+    assert_eq!(std::mem::size_of::<flow::organism::Probes>(), trace);
+    assert_eq!(std::mem::size_of::<fault::organism::Probes>(), trace);
+    assert_eq!(std::mem::size_of::<note::organism::Probes>(), trace);
     // A handle stamped by its holder, or holding a gauge, would be larger
     // than the sender it wraps.
     let sender = std::mem::size_of::<tokio::sync::mpsc::Sender<()>>();

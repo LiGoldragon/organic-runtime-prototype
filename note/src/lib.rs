@@ -149,10 +149,17 @@ pub mod organism {
         pub memory: Memory,
         pub bound: Bound,
         pub emission: Bound,
-        #[cfg(feature = "trace")]
-        pub trace: Trace,
         #[cfg(feature = "introspective")]
         pub watch: Watch,
+    }
+
+    /// The live things given at start beside the seed: the trace it records
+    /// into and the observer it reports to. They are live, not data, so they
+    /// are no part of the seed, which is read from a datom. An ordinary build
+    /// holds none of them, and this holds nothing.
+    pub struct Probes {
+        #[cfg(feature = "trace")]
+        pub trace: Trace,
         #[cfg(feature = "introspective")]
         pub observer: Arc<Observer>,
     }
@@ -254,22 +261,32 @@ pub mod organism {
     }
 
     impl Organism {
-        pub fn start<Emission>(seed: Seed, translators: Translators<Emission>) -> (Handle, Life)
+        pub fn start<Emission>(
+            seed: Seed,
+            translators: Translators<Emission>,
+            probes: Probes,
+        ) -> (Handle, Life)
         where
             Emission: Translating<emission::Input, Outcome = emission::Output>
                 + Send
                 + Sync
                 + 'static,
         {
+            let Probes {
+                #[cfg(feature = "trace")]
+                trace,
+                #[cfg(feature = "introspective")]
+                observer,
+            } = probes;
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
-            let gauge = Arc::new(Gauge::new(Organ::Note, seed.watch, seed.observer));
+            let gauge = Arc::new(Gauge::new(Organ::Note, seed.watch, observer));
             let (emission, emission_carrier) = Carrier::start(
                 seed.emission,
                 translators.emission,
                 sender.downgrade(),
                 #[cfg(feature = "trace")]
-                seed.trace.clone(),
+                trace.clone(),
                 #[cfg(feature = "trace")]
                 Organ::Note,
                 #[cfg(feature = "introspective")]
@@ -285,9 +302,9 @@ pub mod organism {
                 },
                 memory: seed.memory,
                 #[cfg(feature = "trace")]
-                memory_witness: seed.trace.witness(Organ::Note, Step::MemoryDropped),
+                memory_witness: trace.witness(Organ::Note, Step::MemoryDropped),
                 #[cfg(feature = "trace")]
-                trace: seed.trace.clone(),
+                trace: trace.clone(),
                 #[cfg(feature = "introspective")]
                 gauge: Arc::clone(&gauge),
             };
@@ -305,7 +322,7 @@ pub mod organism {
                     task,
                     death: None,
                     #[cfg(feature = "trace")]
-                    trace: seed.trace,
+                    trace,
                 },
             )
         }

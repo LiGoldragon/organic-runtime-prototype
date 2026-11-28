@@ -25,6 +25,30 @@ The `trace` feature, enabled only by the tests, records each step of
 receiving, answering and dying, so the tests can read an order. An ordinary
 build holds none of it.
 
+## What is given at start
+
+The `Seed` is data, read from a datom: the memory, the bound, the seeds of
+the organs, and under `introspective` the `Watch`. What is live is given at
+start beside it: the translators of the ends (`Translators`, for an
+organism with an emitter) and `Probes`, the trace it records into (feature
+`trace`) and the observer it reports to (feature `introspective`). A
+holder gives each organ the same trace and observer. In an ordinary build
+`Probes` holds nothing. For the flow organism:
+
+```rust
+pub struct Probes {
+    #[cfg(feature = "trace")]
+    pub trace: Trace,
+    #[cfg(feature = "introspective")]
+    pub observer: Arc<Observer>,
+}
+
+pub fn start(seed: Seed, probes: Probes) -> (Handle, Life)
+```
+
+and for the note organism
+`start(seed: Seed, translators: Translators<Emission>, probes: Probes)`.
+
 ```sh
 cargo test -p organism-tests -- --nocapture
 cargo test -p organism-tests --features introspective -- --nocapture
@@ -83,8 +107,9 @@ receptor and every send into it, the code that reports what happens there:
 each, sent to one `Observer`. A report never waits: where the receiver, a
 plain bounded queue, has no room, the report is dropped and counted.
 
-What is watched is each organism's `Watch`, in its `Seed` beside the
-`Observer`, read with the rest of the startup configuration:
+What is watched is each organism's `Watch`, in its `Seed`, read with the
+rest of the startup configuration; the `Observer` it reports to is given at
+start in `Probes`:
 
 ```datom
 { [ 32 48 ] { 16 100 } 500 }
@@ -113,7 +138,9 @@ only without the feature, glob-imports the runtime beside a module of its
 own named `introspective` and names it, which is refused as ambiguous
 (E0659) wherever the runtime holds one; it writes out each `Seed` with
 exactly its ordinary fields, refused (E0063) where a seed holds a `Watch`;
-and it checks that each `Handle` is the size of its sender.
+it writes out each `Probes` with the trace alone, which the tests turn on,
+refused (E0063) where it holds an `Observer`, and checks it is the size of
+a `Trace`; and it checks that each `Handle` is the size of its sender.
 
 Commit 1b95581 is the design as written; the commit after it takes the
 three changes ruled by { Psyche organism Fable }: a biased select, every

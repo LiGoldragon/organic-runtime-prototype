@@ -93,9 +93,7 @@ impl Probe {
                 },
             },
             bound: Self::bound(bound),
-            trace: self.trace.clone(),
             watch,
-            observer: Arc::clone(&self.observer),
         }
     }
 
@@ -106,9 +104,23 @@ impl Probe {
             },
             bound: Self::bound(bound),
             lock,
-            trace: self.trace.clone(),
             watch,
-            observer: Arc::clone(&self.observer),
+        }
+    }
+
+    /// The live things given at start: every organism records into the
+    /// one trace and reports to the one observer.
+    fn lock_probes(&self) -> lock::organism::Probes {
+        lock::organism::Probes {
+            trace: self.trace.clone(),
+            observer: self.observer.clone(),
+        }
+    }
+
+    fn fault_probes(&self) -> fault::organism::Probes {
+        fault::organism::Probes {
+            trace: self.trace.clone(),
+            observer: self.observer.clone(),
         }
     }
 
@@ -164,7 +176,7 @@ macro_rules! queue {
 #[tokio::test(start_paused = true)]
 async fn saturated_when_a_receptor_has_no_room_left() {
     let mut probe = Probe::new(64);
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(3, Probe::quiet()));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(3, Probe::quiet()), probe.lock_probes());
     let mut asking = Vec::new();
     queue!(asking, handle, Probe::lock("one"));
     queue!(asking, handle, Probe::lock("two"));
@@ -185,7 +197,7 @@ async fn saturated_when_a_receptor_has_no_room_left() {
 #[tokio::test(start_paused = true)]
 async fn filling_at_each_watched_level_once_as_it_is_reached() {
     let mut probe = Probe::new(64);
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(8, Probe::levels(&[4, 6])));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(8, Probe::levels(&[4, 6])), probe.lock_probes());
     let mut asking = Vec::new();
     for index in 0..7 {
         queue!(asking, handle, Probe::lock(&format!("rising {index}")));
@@ -219,7 +231,7 @@ async fn surging_when_the_queue_rises_fast_and_not_when_slowly() {
     let mut probe = Probe::new(64);
     let lock = probe.lock_seed(64, Probe::quiet());
     let (handle, life) =
-        fault::organism::Organism::start(probe.fault_seed(64, Probe::surge(16, 100), lock));
+        fault::organism::Organism::start(probe.fault_seed(64, Probe::surge(16, 100), lock), probe.fault_probes());
     let mut stalled = pin!(handle.ask(fault::signal::Input::Stall(fault::signal::Milliseconds(10_000))));
     assert!(Probe::poll_once(stalled.as_mut()).await.is_pending());
     tokio::task::yield_now().await;
@@ -263,7 +275,7 @@ async fn held_by_its_organ_and_held_long_past_the_watched_time() {
 
     // Held: the holder by its organ.
     let lock = probe.lock_seed(1, Probe::held_long(500));
-    let (handle, life) = fault::organism::Organism::start(probe.fault_seed(8, Probe::quiet(), lock));
+    let (handle, life) = fault::organism::Organism::start(probe.fault_seed(8, Probe::quiet(), lock), probe.fault_probes());
     let names = ["one", "two", "three"].map(|name| lock::signal::LockName(name.to_owned()));
     match handle.ask(fault::signal::Input::Crowd(names.into())).await {
         Ok(fault::signal::Output::Crowded(locked)) => assert_eq!(locked.len(), 3),
@@ -287,7 +299,7 @@ async fn held_by_its_organ_and_held_long_past_the_watched_time() {
 
     // HeldLong: a sender from outside, held past 500 milliseconds.
     let lock = probe.lock_seed(64, Probe::quiet());
-    let (handle, life) = fault::organism::Organism::start(probe.fault_seed(1, Probe::held_long(500), lock));
+    let (handle, life) = fault::organism::Organism::start(probe.fault_seed(1, Probe::held_long(500), lock), probe.fault_probes());
     let mut stalled = pin!(handle.ask(fault::signal::Input::Stall(fault::signal::Milliseconds(10_000))));
     assert!(Probe::poll_once(stalled.as_mut()).await.is_pending());
     tokio::task::yield_now().await;
@@ -333,7 +345,7 @@ async fn held_by_its_organ_and_held_long_past_the_watched_time() {
 #[tokio::test(start_paused = true)]
 async fn the_receiver_full_drops_and_counts_and_slows_no_organism() {
     let mut probe = Probe::new(1);
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(4, Probe::levels(&[1, 2, 3])));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(4, Probe::levels(&[1, 2, 3])), probe.lock_probes());
     let mut asking = Vec::new();
     for index in 0..4 {
         queue!(asking, handle, Probe::lock(&format!("filling {index}")));

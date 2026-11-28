@@ -41,11 +41,8 @@ impl Probe {
                 },
             },
             bound: Bound::new(bound).expect("a bound the queue takes"),
-            trace: self.trace.clone(),
             #[cfg(feature = "introspective")]
             watch: Self::watch(),
-            #[cfg(feature = "introspective")]
-            observer: self.observer.clone(),
         }
     }
 
@@ -63,11 +60,8 @@ impl Probe {
             memory: flow::matrix::Memory { flows },
             bound: Bound::new(bound).expect("a bound the queue takes"),
             lock: self.lock_seed(64, next_lock_id),
-            trace: self.trace.clone(),
             #[cfg(feature = "introspective")]
             watch: Self::watch(),
-            #[cfg(feature = "introspective")]
-            observer: self.observer.clone(),
         }
     }
 
@@ -78,9 +72,32 @@ impl Probe {
             },
             bound: Bound::new(bound).expect("a bound the queue takes"),
             lock: self.lock_seed(64, 0),
-            trace: self.trace.clone(),
             #[cfg(feature = "introspective")]
             watch: Self::watch(),
+        }
+    }
+
+    /// The live things given at start: every organism records into the
+    /// one trace.
+    fn lock_probes(&self) -> lock::organism::Probes {
+        lock::organism::Probes {
+            trace: self.trace.clone(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+
+    fn flow_probes(&self) -> flow::organism::Probes {
+        flow::organism::Probes {
+            trace: self.trace.clone(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+
+    fn fault_probes(&self) -> fault::organism::Probes {
+        fault::organism::Probes {
+            trace: self.trace.clone(),
             #[cfg(feature = "introspective")]
             observer: self.observer.clone(),
         }
@@ -168,7 +185,7 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
 
     // Held, and proved held: a held sender that gives up leaves no signal behind.
     let probe = Probe::new();
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(1, 0));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(1, 0), probe.lock_probes());
     let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
     assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
     {
@@ -185,7 +202,7 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
 
     // The same, with room for both: a queued sender that gives up leaves its signal.
     let probe = Probe::new();
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(2, 0));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(2, 0), probe.lock_probes());
     let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
     assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
     {
@@ -202,7 +219,7 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
 
     // A held sender goes on once a signal is taken out.
     let probe = Probe::new();
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(1, 0));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(1, 0), probe.lock_probes());
     let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
     let mut held = pin!(handle.ask(Input::Lock(Probe::lock_name("held"))));
     assert!(Probe::poll_once(queued.as_mut()).await.is_pending());
@@ -223,7 +240,7 @@ async fn open_waits_downward_on_the_lock_organism() {
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
-    let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0));
+    let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
     assert_eq!(
         handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
         Ok(Output::Opened(Probe::flow_name("alpha")))
@@ -277,7 +294,7 @@ async fn close_releases_the_lock_in_the_organ() {
             flow_name: Probe::flow_name("ghost"),
             lock_id: lock::signal::LockId(7),
         }]),
-    ));
+    ), probe.flow_probes());
     assert_eq!(
         handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
         Ok(Output::Opened(Probe::flow_name("alpha")))
@@ -325,7 +342,7 @@ async fn a_stop_dies_in_order() {
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
-    let (handle, life) = flow::organism::Organism::start(probe.flow_seed(1, 0));
+    let (handle, life) = flow::organism::Organism::start(probe.flow_seed(1, 0), probe.flow_probes());
     assert_eq!(
         handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
         Ok(Output::Opened(Probe::flow_name("alpha")))
@@ -360,7 +377,7 @@ async fn an_unreachable_organism_dies_stopped() {
 
     // Every handle dropped; the death is learned before any stop is sent.
     let probe = Probe::new();
-    let (handle, mut life) = flow::organism::Organism::start(probe.flow_seed(64, 0));
+    let (handle, mut life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
     let other = handle.clone();
     drop(handle);
     drop(other);
@@ -373,7 +390,7 @@ async fn an_unreachable_organism_dies_stopped() {
 
     // The life dropped, a handle kept.
     let probe = Probe::new();
-    let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0));
+    let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
     drop(life);
     probe
         .trace
@@ -399,7 +416,7 @@ async fn an_organ_dying_kills_its_holder_failed() {
     use flow::signal::{Input, Output};
 
     let probe = Probe::new();
-    let (handle, mut life) = flow::organism::Organism::start(probe.flow_seed(64, i64::MAX));
+    let (handle, mut life) = flow::organism::Organism::start(probe.flow_seed(64, i64::MAX), probe.flow_probes());
     assert_eq!(
         handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
         Ok(Output::Refused(Probe::flow_name("alpha"))),
@@ -447,7 +464,7 @@ async fn a_body_panicking_dies_in_order() {
     use fault::signal::{Input, Output};
 
     let probe = Probe::new();
-    let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2));
+    let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2), probe.fault_probes());
     assert_eq!(
         handle.ask(Input::Lock(Probe::lock_name("alpha"))).await,
         Ok(Output::Locked(lock::signal::LockId(0)))
@@ -492,7 +509,7 @@ async fn the_order_of_dying_holds_across_threads() {
     let mut panic_misordered = 0;
     for _ in 0..rounds {
         let probe = Probe::new();
-        let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0));
+        let (handle, life) = flow::organism::Organism::start(probe.flow_seed(64, 0), probe.flow_probes());
         assert_eq!(
             handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
             Ok(Output::Opened(Probe::flow_name("alpha")))
@@ -503,7 +520,7 @@ async fn the_order_of_dying_holds_across_threads() {
         }
 
         let probe = Probe::new();
-        let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2));
+        let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2), probe.fault_probes());
         let _ = handle.ask(fault::signal::Input::Fail).await;
         life.dead().await;
         if probe.dying() != Probe::ordered_dying(Organ::Fault, 0, Death::Failed) {
@@ -533,7 +550,7 @@ async fn a_bound_the_queue_cannot_take_is_refused() {
 
     // The largest bound taken starts an organism, which answers.
     let probe = Probe::new();
-    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(largest, 0));
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(largest, 0), probe.lock_probes());
     assert_eq!(
         handle
             .ask(lock::signal::Input::Lock(Probe::lock_name("largest")))
