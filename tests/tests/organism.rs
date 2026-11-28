@@ -446,7 +446,8 @@ async fn an_unreachable_organism_dies_stopped() {
 
 /// 5. The organ dies under its holder: the holder dies Failed. The lock
 /// organism's bodies fail only by a panic: its next id at the largest
-/// Integer, its `lock` body overflows.
+/// Integer, its `lock` body finds the ids exhausted and dies, in every
+/// build.
 #[tokio::test]
 async fn an_organ_dying_kills_its_holder_failed() {
     use flow::organism::Organ;

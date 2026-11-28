@@ -640,3 +640,21 @@ async fn an_outcome_is_matched_by_its_emission() {
     }
     assert_eq!(life.stop().await, Death::Stopped);
 }
+
+/// 10. The note ids exhausted, its next id at the largest Integer: the
+/// `say` body dies, the same in every build, and the organism dies Failed;
+/// no note is kept and nothing is sent.
+#[tokio::test]
+async fn exhausted_note_ids_die_failed() {
+    let probe = Probe::new();
+    let mut seed = probe.seed(64, 4);
+    seed.memory.notes.note_id = NoteId(i64::MAX);
+    let (handle, mut life) = Organism::start(seed, Rehearsing::translators(), probe.probes());
+    assert_eq!(
+        handle.ask(Input::Say(Probe::text("one too many"))).await,
+        Err(note::organism::Dead)
+    );
+    life.dead().await;
+    assert_eq!(life.stop().await, Death::Failed);
+    assert_eq!(probe.record.count(Probe::event(Step::Carrying)), 0);
+}

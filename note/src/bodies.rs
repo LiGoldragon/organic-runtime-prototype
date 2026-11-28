@@ -9,9 +9,15 @@ use crate::organism::{Emitter, Receptive};
 use crate::signal::{Note, NoteId, Output, State, Text};
 
 impl Receptive for Memory {
+    /// The ids exhausted, no Integer follows the next: the body dies, a
+    /// deliberate death the same in every build, and the organism dies
+    /// Failed. No id is given out twice.
     async fn say(&mut self, emitter: &Emitter, text: Text) -> Output {
         let note_id = NoteId(self.notes.note_id.0);
-        self.notes.note_id.0 += 1;
+        let Some(next) = note_id.0.checked_add(1) else {
+            panic!("the note ids are exhausted: no Integer follows {}", note_id.0);
+        };
+        self.notes.note_id.0 = next;
         self.notes.note_vector.push(Note {
             note_id: note_id.clone(),
             text,
