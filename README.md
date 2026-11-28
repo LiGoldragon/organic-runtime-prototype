@@ -6,11 +6,11 @@ and a bounded mpsc queue for each organism.
 
 | crate | is |
 |---|---|
-| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Emittable`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe |
+| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Emittable`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Observation`) |
 | `lock` | the lock organism |
 | `flow` | the flow organism, which holds the lock organism as its organ |
 | `note` | the note organism, the Communication Nexus in small: an emitter with one end, toward a stand-in translator (`src/translator.rs`) |
-| `fault` | a test fixture: an organism holding the lock organism, whose `fail` body panics |
+| `fault` | a test fixture: an organism holding the lock organism, whose `fail` body panics, whose `crowd` body asks its organ many times at once, and whose `stall` body keeps it from taking a signal out |
 | `organism-tests` | the tests, in `tests/tests/` |
 
 In each organism `src/lib.rs` is what would be generated, one module for
@@ -27,7 +27,49 @@ build holds none of it.
 
 ```sh
 cargo test -p organism-tests -- --nocapture
+cargo test -p organism-tests --features introspective -- --nocapture
 ```
+
+## The introspective build
+
+The `introspective` feature of each organism crate (and of
+`organism-tests`, which turns it on in all of them) generates, at every
+receptor and every send into it, the code that reports what happens there:
+`Saturated`, `Filling`, `Surging`, `Held`, `HeldLong`, an `Observation`
+each, sent to one `Observer`. A report never waits: where the receiver, a
+plain bounded queue, has no room, the report is dropped and counted.
+
+What is watched is each organism's `Watch`, in its `Seed` beside the
+`Observer`, read with the rest of the startup configuration:
+
+```datom
+{ [ 32 48 ] { 16 100 } 500 }
+```
+
+Filling at 32 and at 48 signals queued; Surging at 16 more within 100
+milliseconds; HeldLong at 500 milliseconds.
+
+The generated part, in each organism's `src/lib.rs` under
+`#[cfg(feature = "introspective")]`: the `Gauge` of its receptor, made at
+start; the send of `Handle::ask` through the gauge in place of the plain
+send; `gauge.taken()` where a signal is taken out; the handle's `Asker`
+stamp (`Outside` as started, restamped `Organ(...)` by a holder with
+`held_by`). The note organism's carrier delivers into its receptor through
+the same gauge. The emitter's `End` is not watched: its send never waits,
+and its saturation is already given back to the body as `Unsent`.
+
+`Organ` is one enum in the runtime, compiled in under either `trace` or
+`introspective` and named by both. Generated per organism instead, it would
+be a path downward (`flow::Organ::Lock(lock::Organ::Itself)`), with the
+runtime generic over it and each holder wrapping its organs' reports; see
+`organic-runtime/src/organ.rs`.
+
+An ordinary build holds none of it: `tests/tests/ordinary.rs`, compiled
+only without the feature, glob-imports the runtime beside a module of its
+own named `introspective` and names it, which is refused as ambiguous
+(E0659) wherever the runtime holds one; it writes out each `Seed` with
+exactly its ordinary fields, refused (E0063) where a seed holds a `Watch`;
+and it checks that each `Handle` is the size of its sender.
 
 Commit 1b95581 is the design as written; the commit after it takes the
 three changes ruled by { Psyche organism Fable }: a biased select, every

@@ -8,6 +8,10 @@ use organic_runtime::{Bound, Death};
 
 struct Measure {
     trace: Trace,
+    /// Under the introspective build, an observer whose receiver is gone:
+    /// every report is dropped and counted.
+    #[cfg(feature = "introspective")]
+    observer: std::sync::Arc<organic_runtime::introspective::Observer>,
 }
 
 impl Measure {
@@ -26,8 +30,31 @@ impl Measure {
                 },
                 bound: Bound::new(64).expect("a bound the queue takes"),
                 trace: self.trace.clone(),
+                #[cfg(feature = "introspective")]
+                watch: Self::watch(),
+                #[cfg(feature = "introspective")]
+                observer: self.observer.clone(),
             },
             trace: self.trace.clone(),
+            #[cfg(feature = "introspective")]
+            watch: Self::watch(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+
+    /// Under the introspective build, a watch that reports nothing these
+    /// tests read.
+    #[cfg(feature = "introspective")]
+    fn watch() -> organic_runtime::introspective::Watch {
+        use organic_runtime::introspective::{Milliseconds, Rise, Surge, Watch};
+        Watch {
+            level_vector: Vec::new(),
+            surge: Surge {
+                rise: Rise(i64::MAX),
+                milliseconds: Milliseconds(0),
+            },
+            milliseconds: Milliseconds(i64::MAX),
         }
     }
 
@@ -45,6 +72,11 @@ async fn a_body_panicking_measured() {
     for _ in 0..rounds {
         let measure = Measure {
             trace: Trace::default(),
+            #[cfg(feature = "introspective")]
+            observer: organic_runtime::introspective::Observer::new(
+                Bound::new(1).expect("a bound the queue takes"),
+            )
+            .0,
         };
         let (handle, mut life) = fault::organism::Organism::start(measure.seed());
         let _ = handle.ask(fault::signal::Input::Fail).await;

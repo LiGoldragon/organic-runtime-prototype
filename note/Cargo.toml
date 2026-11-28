@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 trace = ["organic-runtime/trace"]
+introspective = ["organic-runtime/introspective"]
 
 [dependencies]
 organic-runtime = { workspace = true }

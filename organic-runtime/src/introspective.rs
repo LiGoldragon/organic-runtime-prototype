@@ -1,0 +1,347 @@
+//! The introspective build, written once for every organism. It is compiled
+//! in only under the `introspective` feature, and an organism built with it
+//! reports, at its receptor and at every send into it, what happens there.
+//! An ordinary build holds none of it: no organism names anything of this
+//! module but under the feature.
+//!
+//! ```ethos
+//! Types
+//! [ Filled.Integer
+//!   Milliseconds.Integer
+//!   Asker.[ Organ Outside ]
+//!   Wait.{ Asker Organ }
+//!   Observation.[ Saturated.Organ
+//!                 Filling.{ Organ Filled }
+//!                 Surging.{ Organ Filled Milliseconds }
+//!                 Held.Wait
+//!                 HeldLong.{ Wait Milliseconds } ]
+//!   Level.Integer
+//!   Rise.Integer
+//!   Surge.{ Rise Milliseconds }
+//!   Watch.{ ⟦Level⟧ Surge Milliseconds } ]
+//! ```
+//!
+//! What is watched, and at what levels, is each organism's `Watch`, read
+//! from the startup configuration into its seed. Filling at 32 and at 48
+//! signals queued; Surging at 16 more within 100 milliseconds; HeldLong at
+//! 500 milliseconds:
+//!
+//! ```datom
+//! { [ 32 48 ] { 16 100 } 500 }
+//! ```
+//!
+//! Nothing here runs unless a signal is sent or taken: a send is measured as
+//! it is made, and the one timer is armed only while a sender is held.
+
+#![allow(non_camel_case_types)]
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use crate::Bound;
+pub use crate::organ::Organ;
+
+/// How many signals a receptor's queue holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Filled(pub i64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Milliseconds(pub i64);
+
+impl Milliseconds {
+    pub fn duration(&self) -> Duration {
+        Duration::from_millis(u64::try_from(self.0).unwrap_or(0))
+    }
+
+    fn of(duration: Duration) -> Self {
+        Self(i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+    }
+}
+
+/// Who sends: the organism holding the handle, or a sender that is no
+/// organ, a test or a connection. A handle is stamped by its holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    Organ(Organ),
+    Outside,
+}
+
+/// A sender held: the sender, then the organism whose receptor holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    pub asker: Asker,
+    pub organ: Organ,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Filling_Data {
+    pub organ: Organ,
+    pub filled: Filled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Surging_Data {
+    pub organ: Organ,
+    pub filled: Filled,
+    pub milliseconds: Milliseconds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldLong_Data {
+    pub wait: Wait,
+    pub milliseconds: Milliseconds,
+}
+
+/// What is reported: a signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observation {
+    /// A send took a receptor's last room.
+    Saturated(Organ),
+    /// A send brought a receptor's queue up to a watched level.
+    Filling(Filling_Data),
+    /// A receptor's queue rose by the watched rise within the watched time:
+    /// how full it is now, and how long the rise took.
+    Surging(Surging_Data),
+    /// A sender found no room.
+    Held(Wait),
+    /// A sender has been held past the watched time.
+    HeldLong(HeldLong_Data),
+}
+
+/// A number of signals queued at which Filling is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Level(pub i64);
+
+/// How many signals more make a surge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rise(pub i64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Surge {
+    pub rise: Rise,
+    pub milliseconds: Milliseconds,
+}
+
+/// What is watched at one receptor: the levels, the surge, and how long a
+/// sender is held before HeldLong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    pub level_vector: Vec<Level>,
+    pub surge: Surge,
+    pub milliseconds: Milliseconds,
+}
+
+/// How many reports were dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped(pub u64);
+
+/// Where every report goes. A report never waits: where its receiver has
+/// no room, the report is dropped and counted.
+pub struct Observer {
+    sender: mpsc::Sender<Observation>,
+    dropped: AtomicU64,
+}
+
+impl Observer {
+    /// The observer, shared by every organism of a Nexus, and its one
+    /// receiver: a plain bounded queue. What it keeps is what each Watch
+    /// asked to be reported.
+    pub fn new(bound: Bound) -> (Arc<Observer>, mpsc::Receiver<Observation>) {
+        let (sender, receiver) = mpsc::channel(bound.room());
+        (
+            Arc::new(Observer {
+                sender,
+                dropped: AtomicU64::new(0),
+            }),
+            receiver,
+        )
+    }
+
+    pub fn report(&self, observation: Observation) {
+        if self.sender.try_send(observation).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn dropped(&self) -> Dropped {
+        Dropped(self.dropped.load(Ordering::Relaxed))
+    }
+}
+
+/// What the introspective build keeps of one receptor: the organism it is
+/// of, its watch, where it reports, and its reading. Shared by the
+/// organism, which takes signals out, and every handle, which sends them in.
+pub struct Gauge {
+    organ: Organ,
+    watch: Watch,
+    observer: Arc<Observer>,
+    reading: Mutex<Reading>,
+}
+
+/// How full the receptor is, and how it stood over the surge's time: one
+/// sample at each send and each taking, the oldest standing at the start
+/// of that time.
+struct Reading {
+    filled: Filled,
+    sample_vector: VecDeque<Sample>,
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    at: Instant,
+    filled: Filled,
+}
+
+impl Gauge {
+    pub fn new(organ: Organ, watch: Watch, observer: Arc<Observer>) -> Self {
+        let filled = Filled(0);
+        Self {
+            organ,
+            watch,
+            observer,
+            reading: Mutex::new(Reading {
+                filled,
+                sample_vector: VecDeque::from([Sample {
+                    at: Instant::now(),
+                    filled,
+                }]),
+            }),
+        }
+    }
+
+    pub fn organ(&self) -> Organ {
+        self.organ
+    }
+
+    /// The send into the receptor, in place of `sender.send(sent)`, which it
+    /// is: the same queue, the same wait, the same refusal.
+    pub async fn send<Sent>(
+        &self,
+        sender: &mpsc::Sender<Sent>,
+        asker: Asker,
+        sent: Sent,
+    ) -> Result<(), mpsc::error::SendError<Sent>> {
+        let permit = match sender.try_reserve() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Closed(())) => {
+                return Err(mpsc::error::SendError(sent));
+            }
+            Err(mpsc::error::TrySendError::Full(())) => {
+                let wait = Wait {
+                    asker,
+                    organ: self.organ,
+                };
+                match self.held(sender, wait).await {
+                    Some(permit) => permit,
+                    None => return Err(mpsc::error::SendError(sent)),
+                }
+            }
+        };
+        self.rose(sender.max_capacity());
+        permit.send(sent);
+        Ok(())
+    }
+
+    /// A sender with no room: Held at once, and HeldLong once it has been
+    /// held past the watched time. It keeps its place in line throughout.
+    async fn held<'sender, Sent>(
+        &self,
+        sender: &'sender mpsc::Sender<Sent>,
+        wait: Wait,
+    ) -> Option<mpsc::Permit<'sender, Sent>> {
+        self.observer.report(Observation::Held(wait));
+        let held = Instant::now();
+        let reserved = sender.reserve();
+        tokio::pin!(reserved);
+        match tokio::time::timeout(self.watch.milliseconds.duration(), &mut reserved).await {
+            Ok(reserved) => reserved.ok(),
+            Err(_) => {
+                self.observer.report(Observation::HeldLong(HeldLong_Data {
+                    wait,
+                    milliseconds: Milliseconds::of(held.elapsed()),
+                }));
+                reserved.await.ok()
+            }
+        }
+    }
+
+    /// A signal was taken out of the receptor.
+    pub fn taken(&self) {
+        let mut reading = self.reading.lock().expect("a reading is never poisoned");
+        reading.filled.0 -= 1;
+        reading.record(Instant::now(), self.watch.surge.milliseconds.duration());
+    }
+
+    /// A send has room: the queue rises by one, and what it reached is
+    /// reported.
+    fn rose(&self, room: usize) {
+        let now = Instant::now();
+        let mut reading = self.reading.lock().expect("a reading is never poisoned");
+        reading.filled.0 += 1;
+        reading.record(now, self.watch.surge.milliseconds.duration());
+        let filled = reading.filled;
+        if self.watch.level_vector.iter().any(|level| level.0 == filled.0) {
+            self.observer.report(Observation::Filling(Filling_Data {
+                organ: self.organ,
+                filled,
+            }));
+        }
+        if let Some(began) = reading.surged(self.watch.surge.rise) {
+            self.observer.report(Observation::Surging(Surging_Data {
+                organ: self.organ,
+                filled,
+                milliseconds: Milliseconds::of(now - began),
+            }));
+            reading.restart(now);
+        }
+        if usize::try_from(filled.0) == Ok(room) {
+            self.observer.report(Observation::Saturated(self.organ));
+        }
+    }
+}
+
+impl Reading {
+    /// Samples the queue as it now stands, and forgets every sample but the
+    /// last that stood before the surge's time began.
+    fn record(&mut self, at: Instant, within: Duration) {
+        self.sample_vector.push_back(Sample {
+            at,
+            filled: self.filled,
+        });
+        if let Some(begun) = at.checked_sub(within) {
+            while self.sample_vector.len() > 1 && self.sample_vector[1].at <= begun {
+                self.sample_vector.pop_front();
+            }
+        }
+    }
+
+    /// When the queue last left its lowest within the surge's time, if it
+    /// has risen from there by the rise.
+    fn surged(&self, rise: Rise) -> Option<Instant> {
+        let mut lowest = 0;
+        for (index, sample) in self.sample_vector.iter().enumerate() {
+            if sample.filled.0 <= self.sample_vector[lowest].filled.0 {
+                lowest = index;
+            }
+        }
+        if self.filled.0 - self.sample_vector[lowest].filled.0 >= rise.0 {
+            self.sample_vector.get(lowest + 1).map(|sample| sample.at)
+        } else {
+            None
+        }
+    }
+
+    /// After a surge, the next is counted from here.
+    fn restart(&mut self, at: Instant) {
+        self.sample_vector.clear();
+        self.sample_vector.push_back(Sample {
+            at,
+            filled: self.filled,
+        });
+    }
+}

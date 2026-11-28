@@ -140,8 +140,15 @@ pub mod matrix {
 }
 
 pub mod organism {
+    #[cfg(feature = "introspective")]
+    use std::sync::Arc;
+
+    #[cfg(any(feature = "trace", feature = "introspective"))]
+    use organic_runtime::Organ;
+    #[cfg(feature = "introspective")]
+    use organic_runtime::introspective::{Asker, Gauge, Observer, Watch};
     #[cfg(feature = "trace")]
-    use organic_runtime::trace::{Organ, Step, Trace, Witness};
+    use organic_runtime::trace::{Step, Trace, Witness};
     use organic_runtime::{Body, Bound, Carrier, Death, Deliverable, End, Unobserved};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
@@ -156,6 +163,10 @@ pub mod organism {
         pub emission: Bound,
         #[cfg(feature = "trace")]
         pub trace: Trace,
+        #[cfg(feature = "introspective")]
+        pub watch: Watch,
+        #[cfg(feature = "introspective")]
+        pub observer: Arc<Observer>,
     }
 
     /// The ends of the emitter, the only thing of it a body is handed.
@@ -196,11 +207,17 @@ pub mod organism {
         memory_witness: Witness,
         #[cfg(feature = "trace")]
         trace: Trace,
+        #[cfg(feature = "introspective")]
+        gauge: Arc<Gauge>,
     }
 
     #[derive(Clone)]
     pub struct Handle {
         sender: mpsc::Sender<Reception>,
+        #[cfg(feature = "introspective")]
+        gauge: Arc<Gauge>,
+        #[cfg(feature = "introspective")]
+        asker: Asker,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -244,6 +261,8 @@ pub mod organism {
     impl Organism {
         pub fn start(seed: Seed) -> (Handle, Life) {
             let (sender, receptor) = mpsc::channel(seed.bound.room());
+            #[cfg(feature = "introspective")]
+            let gauge = Arc::new(Gauge::new(Organ::Note, seed.watch, seed.observer));
             let (emission, emission_carrier) = Carrier::start(
                 seed.emission,
                 sender.downgrade(),
@@ -251,6 +270,8 @@ pub mod organism {
                 seed.trace.clone(),
                 #[cfg(feature = "trace")]
                 Organ::Note,
+                #[cfg(feature = "introspective")]
+                Arc::clone(&gauge),
             );
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
@@ -265,10 +286,18 @@ pub mod organism {
                 memory_witness: seed.trace.witness(Organ::Note, Step::MemoryDropped),
                 #[cfg(feature = "trace")]
                 trace: seed.trace.clone(),
+                #[cfg(feature = "introspective")]
+                gauge: Arc::clone(&gauge),
             };
             let task = tokio::spawn(organism.live());
             (
-                Handle { sender },
+                Handle {
+                    sender,
+                    #[cfg(feature = "introspective")]
+                    gauge,
+                    #[cfg(feature = "introspective")]
+                    asker: Asker::Outside,
+                },
                 Life {
                     stop: Some(stop),
                     task,
@@ -288,6 +317,8 @@ pub mod organism {
                     reception = self.receptor.recv() => match reception {
                         None => break Death::Stopped,
                         Some(Reception::Asked { input, answer }) => {
+                            #[cfg(feature = "introspective")]
+                            self.gauge.taken();
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Note, Step::Received);
                             let output = match input {
@@ -304,6 +335,8 @@ pub mod organism {
                             }
                         }
                         Some(Reception::Emission(emission::Output::Posting(posting))) => {
+                            #[cfg(feature = "introspective")]
+                            self.gauge.taken();
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Note, Step::Received);
                             if let Err(death) = Body::new(self.memory.emission_posting(&self.emitter, posting)).run().await {
@@ -311,6 +344,8 @@ pub mod organism {
                             }
                         }
                         Some(Reception::EmissionUnobserved(post, unobserved)) => {
+                            #[cfg(feature = "introspective")]
+                            self.gauge.taken();
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Note, Step::Received);
                             if let Err(death) = Body::new(self.memory.emission_unobserved(&self.emitter, post, unobserved)).run().await {
@@ -346,11 +381,19 @@ pub mod organism {
     impl Handle {
         pub async fn ask(&self, input: Input) -> Result<Output, Dead> {
             let (answer, answered) = oneshot::channel();
-            self.sender
-                .send(Reception::Asked { input, answer })
-                .await
-                .map_err(|_| Dead)?;
+            let reception = Reception::Asked { input, answer };
+            #[cfg(not(feature = "introspective"))]
+            let sent = self.sender.send(reception).await;
+            #[cfg(feature = "introspective")]
+            let sent = self.gauge.send(&self.sender, self.asker, reception).await;
+            sent.map_err(|_| Dead)?;
             answered.await.map_err(|_| Dead)
+        }
+
+        /// The handle stamped by its holder: who asks through it.
+        #[cfg(feature = "introspective")]
+        pub fn held_by(self, asker: Asker) -> Self {
+            Self { asker, ..self }
         }
     }
 

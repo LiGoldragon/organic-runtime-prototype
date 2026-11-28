@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 trace = []
+introspective = ["tokio/time"]
 
 [dependencies]
 tokio = { workspace = true }

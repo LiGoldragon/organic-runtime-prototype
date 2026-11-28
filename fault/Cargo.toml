@@ -5,8 +5,9 @@ edition = "2024"
 
 [features]
 trace = ["organic-runtime/trace", "lock/trace"]
+introspective = ["organic-runtime/introspective", "lock/introspective"]
 
 [dependencies]
 organic-runtime = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 lock = { workspace = true }

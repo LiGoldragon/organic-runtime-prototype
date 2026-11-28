@@ -21,6 +21,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::Bound;
+#[cfg(feature = "introspective")]
+use crate::introspective::{Asker, Gauge};
 #[cfg(feature = "trace")]
 use crate::trace::{Organ, Step, Trace};
 
@@ -96,6 +98,9 @@ struct Carrying<Sent, Reception> {
     trace: Trace,
     #[cfg(feature = "trace")]
     organ: Organ,
+    /// The gauge of the receptor it delivers into.
+    #[cfg(feature = "introspective")]
+    gauge: Arc<Gauge>,
 }
 
 impl Carrier {
@@ -104,6 +109,7 @@ impl Carrier {
         receptor: mpsc::WeakSender<Reception>,
         #[cfg(feature = "trace")] trace: Trace,
         #[cfg(feature = "trace")] organ: Organ,
+        #[cfg(feature = "introspective")] gauge: Arc<Gauge>,
     ) -> (End<Sent>, Carrier)
     where
         Sent: Emittable + Send + Sync + 'static,
@@ -120,6 +126,8 @@ impl Carrier {
             trace,
             #[cfg(feature = "trace")]
             organ,
+            #[cfg(feature = "introspective")]
+            gauge,
         };
         let task = tokio::spawn(carrying.carry());
         (
@@ -189,7 +197,14 @@ where
         #[cfg(feature = "trace")]
         self.trace.record(self.organ, Step::Carried);
         if let Some(receptor) = self.receptor.upgrade() {
+            #[cfg(not(feature = "introspective"))]
             let _ = receptor.send(reception).await;
+            // The carrier is of the organism it delivers into: it asks as that organ.
+            #[cfg(feature = "introspective")]
+            let _ = self
+                .gauge
+                .send(&receptor, Asker::Organ(self.gauge.organ()), reception)
+                .await;
         }
     }
 }

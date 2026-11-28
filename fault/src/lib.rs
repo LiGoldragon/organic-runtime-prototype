@@ -1,6 +1,10 @@
 //! A fixture for the tests, not part of the design: an organism holding
 //! the lock organism, whose `fail` body panics. The flow organism's bodies
 //! cannot panic, so a holder whose body panics needs an organism of its own.
+//! For the introspective build, its `crowd` body asks its organ many times at
+//! once, as the flow organism never does, so a holder can be held by its
+//! organ; and its `stall` body keeps it from taking a signal out for a while,
+//! so its own senders can be held long and its queue can rise slowly.
 //! Generated, by hand, as ethos-zero would generate it from its three
 //! files; the bodies are in `bodies.rs`.
 //!
@@ -8,10 +12,14 @@
 //! Signal
 //! [ :lock:signal:[ LockId LockName ] ]
 //! [ Lock.LockName
+//!   Crowd.⟦LockName⟧
+//!   Stall.Milliseconds
 //!   Fail ]
 //! [ Locked.LockId
+//!   Crowded.⟦LockId⟧
+//!   Stalled
 //!   Refused.LockName ]
-//! []
+//! [ Milliseconds.Integer ]
 //! ```
 //!
 //! ```ethos sketch
@@ -36,14 +44,21 @@ pub mod signal {
     use lock::signal::{LockId, LockName};
 
     #[derive(Debug, PartialEq, Eq)]
+    pub struct Milliseconds(pub i64);
+
+    #[derive(Debug, PartialEq, Eq)]
     pub enum Input {
         Lock(LockName),
+        Crowd(Vec<LockName>),
+        Stall(Milliseconds),
         Fail,
     }
 
     #[derive(Debug, PartialEq, Eq)]
     pub enum Output {
         Locked(LockId),
+        Crowded(Vec<LockId>),
+        Stalled,
         Refused(LockName),
     }
 }
@@ -62,14 +77,21 @@ pub mod matrix {
 }
 
 pub mod organism {
+    #[cfg(feature = "introspective")]
+    use std::sync::Arc;
+
+    #[cfg(any(feature = "trace", feature = "introspective"))]
+    use organic_runtime::Organ;
+    #[cfg(feature = "introspective")]
+    use organic_runtime::introspective::{Asker, Gauge, Observer, Watch};
     #[cfg(feature = "trace")]
-    use organic_runtime::trace::{Organ, Step, Trace, Witness};
+    use organic_runtime::trace::{Step, Trace, Witness};
     use organic_runtime::{Body, Bound, Death};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
     use super::matrix::Memory;
-    use super::signal::{Input, Output};
+    use super::signal::{Input, Milliseconds, Output};
     use lock::signal::LockName;
 
     pub struct Seed {
@@ -78,6 +100,10 @@ pub mod organism {
         pub lock: lock::organism::Seed,
         #[cfg(feature = "trace")]
         pub trace: Trace,
+        #[cfg(feature = "introspective")]
+        pub watch: Watch,
+        #[cfg(feature = "introspective")]
+        pub observer: Arc<Observer>,
     }
 
     /// The handles to the organs, the only thing of them a body is handed.
@@ -104,11 +130,17 @@ pub mod organism {
         memory_witness: Witness,
         #[cfg(feature = "trace")]
         trace: Trace,
+        #[cfg(feature = "introspective")]
+        gauge: Arc<Gauge>,
     }
 
     #[derive(Clone)]
     pub struct Handle {
         sender: mpsc::Sender<Reception>,
+        #[cfg(feature = "introspective")]
+        gauge: Arc<Gauge>,
+        #[cfg(feature = "introspective")]
+        asker: Asker,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -130,13 +162,27 @@ pub mod organism {
             organs: &Organs,
             lock_name: LockName,
         ) -> impl std::future::Future<Output = Output> + Send;
+        fn crowd(
+            &mut self,
+            organs: &Organs,
+            lock_name_vector: Vec<LockName>,
+        ) -> impl std::future::Future<Output = Output> + Send;
+        fn stall(
+            &mut self,
+            organs: &Organs,
+            milliseconds: Milliseconds,
+        ) -> impl std::future::Future<Output = Output> + Send;
         fn fail(&mut self, organs: &Organs) -> impl std::future::Future<Output = Output> + Send;
     }
 
     impl Organism {
         pub fn start(seed: Seed) -> (Handle, Life) {
             let (lock, lock_life) = lock::organism::Organism::start(seed.lock);
+            #[cfg(feature = "introspective")]
+            let lock = lock.held_by(Asker::Organ(Organ::Fault));
             let (sender, receptor) = mpsc::channel(seed.bound.room());
+            #[cfg(feature = "introspective")]
+            let gauge = Arc::new(Gauge::new(Organ::Fault, seed.watch, seed.observer));
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,
@@ -148,10 +194,18 @@ pub mod organism {
                 memory_witness: seed.trace.witness(Organ::Fault, Step::MemoryDropped),
                 #[cfg(feature = "trace")]
                 trace: seed.trace.clone(),
+                #[cfg(feature = "introspective")]
+                gauge: Arc::clone(&gauge),
             };
             let task = tokio::spawn(organism.live());
             (
-                Handle { sender },
+                Handle {
+                    sender,
+                    #[cfg(feature = "introspective")]
+                    gauge,
+                    #[cfg(feature = "introspective")]
+                    asker: Asker::Outside,
+                },
                 Life {
                     stop: Some(stop),
                     task,
@@ -171,10 +225,14 @@ pub mod organism {
                     reception = self.receptor.recv() => match reception {
                         None => break Death::Stopped,
                         Some(Reception { input, answer }) => {
+                            #[cfg(feature = "introspective")]
+                            self.gauge.taken();
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Fault, Step::Received);
                             let output = match input {
                                 Input::Lock(lock_name) => Body::new(self.memory.lock(&self.organs, lock_name)).run().await,
+                                Input::Crowd(lock_name_vector) => Body::new(self.memory.crowd(&self.organs, lock_name_vector)).run().await,
+                                Input::Stall(milliseconds) => Body::new(self.memory.stall(&self.organs, milliseconds)).run().await,
                                 Input::Fail => Body::new(self.memory.fail(&self.organs)).run().await,
                             };
                             match output {
@@ -215,11 +273,19 @@ pub mod organism {
     impl Handle {
         pub async fn ask(&self, input: Input) -> Result<Output, Dead> {
             let (answer, answered) = oneshot::channel();
-            self.sender
-                .send(Reception { input, answer })
-                .await
-                .map_err(|_| Dead)?;
+            let reception = Reception { input, answer };
+            #[cfg(not(feature = "introspective"))]
+            let sent = self.sender.send(reception).await;
+            #[cfg(feature = "introspective")]
+            let sent = self.gauge.send(&self.sender, self.asker, reception).await;
+            sent.map_err(|_| Dead)?;
             answered.await.map_err(|_| Dead)
+        }
+
+        /// The handle stamped by its holder: who asks through it.
+        #[cfg(feature = "introspective")]
+        pub fn held_by(self, asker: Asker) -> Self {
+            Self { asker, ..self }
         }
     }
 

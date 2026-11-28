@@ -8,6 +8,12 @@
 //! ```
 
 pub mod emission;
+#[cfg(feature = "introspective")]
+pub mod introspective;
+#[cfg(any(feature = "trace", feature = "introspective"))]
+mod organ;
+#[cfg(any(feature = "trace", feature = "introspective"))]
+pub use organ::Organ;
 #[cfg(feature = "trace")]
 pub mod trace;
 

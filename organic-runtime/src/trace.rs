@@ -1,7 +1,8 @@
 //! The probe the tests read the order of dying through. It is compiled in
 //! only under the `trace` feature, which only the tests enable; an ordinary
-//! build holds none of it. It is not the introspective build, which is still
-//! to be designed; it is the least the tests need to see an order.
+//! build holds none of it. It is not the introspective build (the
+//! `introspective` feature, in `introspective.rs`): it is the least the
+//! tests need to see an order, and the two share nothing but `Organ`.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,15 +10,9 @@ use tokio::sync::Notify;
 
 use crate::Death;
 
-/// Which organism a step was taken by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Organ {
-    Lock,
-    Flow,
-    Fault,
-    Note,
-    Communication,
-}
+/// Which organism a step was taken by: the one `Organ`, shared with the
+/// introspective build.
+pub use crate::organ::Organ;
 
 /// What an organism did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

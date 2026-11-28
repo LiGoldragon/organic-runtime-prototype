@@ -14,12 +14,21 @@ use note::signal::{Input, Note, NoteId, Output, State, Text};
 /// Builds the seed of a note organism and reads it, recording into one trace.
 struct Probe {
     trace: Trace,
+    /// Under the introspective build, an observer whose receiver is gone:
+    /// every report is dropped and counted.
+    #[cfg(feature = "introspective")]
+    observer: std::sync::Arc<organic_runtime::introspective::Observer>,
 }
 
 impl Probe {
     fn new() -> Self {
         Self {
             trace: Trace::default(),
+            #[cfg(feature = "introspective")]
+            observer: organic_runtime::introspective::Observer::new(
+                Bound::new(1).expect("a bound the queue takes"),
+            )
+            .0,
         }
     }
 
@@ -34,6 +43,25 @@ impl Probe {
             bound: Bound::new(bound).expect("a bound the queue takes"),
             emission: Bound::new(emission).expect("a bound the queue takes"),
             trace: self.trace.clone(),
+            #[cfg(feature = "introspective")]
+            watch: Self::watch(),
+            #[cfg(feature = "introspective")]
+            observer: self.observer.clone(),
+        }
+    }
+
+    /// Under the introspective build, a watch that reports nothing these
+    /// tests read.
+    #[cfg(feature = "introspective")]
+    fn watch() -> organic_runtime::introspective::Watch {
+        use organic_runtime::introspective::{Milliseconds, Rise, Surge, Watch};
+        Watch {
+            level_vector: Vec::new(),
+            surge: Surge {
+                rise: Rise(i64::MAX),
+                milliseconds: Milliseconds(0),
+            },
+            milliseconds: Milliseconds(i64::MAX),
         }
     }
 
@@ -227,13 +255,20 @@ impl Deliverable<Slow> for Returned {
 /// waits and nothing is lost.
 #[tokio::test]
 async fn a_saturated_end_yields_the_emission_back() {
-    let trace = Trace::default();
+    let probe = Probe::new();
+    let trace = probe.trace.clone();
     let (receptor_sender, mut receptor) = tokio::sync::mpsc::channel::<Returned>(8);
     let (end, carrier) = Carrier::start::<Slow, Returned>(
         Bound::new(1).expect("a bound the queue takes"),
         receptor_sender.downgrade(),
         trace.clone(),
         Organ::Note,
+        #[cfg(feature = "introspective")]
+        std::sync::Arc::new(organic_runtime::introspective::Gauge::new(
+            Organ::Note,
+            Probe::watch(),
+            probe.observer.clone(),
+        )),
     );
     assert_eq!(end.send(Slow(1)), Ok(()));
     trace.reached(Probe::event(Step::Carrying)).await;
