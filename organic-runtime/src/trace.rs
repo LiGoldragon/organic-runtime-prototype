@@ -16,6 +16,7 @@ pub enum Organ {
     Flow,
     Fault,
     Note,
+    Communication,
 }
 
 /// What an organism did.
