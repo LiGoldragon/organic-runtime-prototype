@@ -4,18 +4,22 @@
 //! ```ethos
 //! Types
 //! [ Rejection.[ Unadmitted Undecodable ]
+//!   Translated.[ Observed.Outcome
+//!                Rejected.Rejection
+//!                Unanswered ]
 //!   Unobserved.[ Unsubmitted
 //!                Rejected.Rejection
 //!                Unanswered ] ]
 //! ```
 //!
-//! `Rejection` and `Unobserved` stand here in place of the `nexus` library,
-//! which would hold them. `Translating` is the seam to the translator: what
+//! `Rejection`, `Translated` and `Unobserved` stand here in place of the
+//! `nexus` library, which would hold them. `Translating` is the seam to the translator: what
 //! the carrier of an end holds is the translator of that end, and the
 //! emission is its input. In this prototype the translator runs in the same
 //! process, given at start by whoever starts the organism; where it stands
 //! later is open, and moving it changes only what implements the trait.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot};
@@ -46,21 +50,38 @@ pub enum Unobserved {
     Unanswered,
 }
 
+/// What a translator yields of one emission. Unsubmitted is no part of it:
+/// that is the carrier's own, for an emission no translator took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Translated<Outcome> {
+    /// The call was made and its outcome came back.
+    Observed(Outcome),
+    /// The translator refused the emission before the call; nothing was done.
+    Rejected(Rejection),
+    /// The outcome never came back; the call may have been made.
+    Unanswered,
+}
+
 /// The translator of one end: it takes an emission, makes its one call, and
-/// yields the outcome. Held by the end's carrier, run on a blocking thread.
+/// yields what came of it. Held by the end's carrier, run on a blocking
+/// thread. A translator panics for nothing it can foresee: what it can
+/// foresee it yields, Rejected or Unanswered. A translation that panics is
+/// Unanswered all the same.
 pub trait Translating<Sent> {
     type Outcome;
-    fn translate(&self, sent: &Sent) -> Self::Outcome;
+    fn translate(&self, sent: &Sent) -> Translated<Self::Outcome>;
 }
 
 /// What the receptor of an organism takes from the carrier of one of its
-/// ends: the outcome its translator yielded, or the emission unobserved.
+/// ends: the emission, with the outcome its translator yielded, or
+/// unobserved. A body matches what returns by the emission it is given
+/// back, never by anything a translator copied into the outcome.
 pub trait Deliverable<Sent, Outcome> {
     /// The organism delivered into, in its own paths: what its carrier
     /// records and asks as.
     #[cfg(any(feature = "trace", feature = "introspective"))]
     type Organ: Path;
-    fn observed(outcome: Outcome) -> Self;
+    fn observed(sent: Sent, outcome: Outcome) -> Self;
     fn unobserved(sent: Sent, unobserved: Unobserved) -> Self;
 }
 
@@ -127,7 +148,7 @@ impl Carrier {
         #[cfg(feature = "introspective")] gauge: Arc<Gauge<Reception::Organ>>,
     ) -> (End<Sent>, Carrier)
     where
-        Sent: Send + Sync + 'static,
+        Sent: Send + 'static,
         Translator: Translating<Sent> + Send + Sync + 'static,
         Translator::Outcome: Send + 'static,
         Reception: Deliverable<Sent, Translator::Outcome> + Send + 'static,
@@ -177,7 +198,7 @@ impl Carrier {
 
 impl<Sent, Translator, Reception> Carrying<Sent, Translator, Reception>
 where
-    Sent: Send + Sync + 'static,
+    Sent: Send + 'static,
     Translator: Translating<Sent> + Send + Sync + 'static,
     Translator::Outcome: Send + 'static,
     Reception: Deliverable<Sent, Translator::Outcome> + Send + 'static,
@@ -189,29 +210,43 @@ where
                 _ = &mut self.closing => break,
                 sent = self.queue.recv() => match sent {
                     None => break,
-                    Some(sent) => self.deliver(sent).await,
+                    Some(sent) => {
+                        if self.deliver(sent).await.is_err() {
+                            break;
+                        }
+                    }
                 },
             }
         }
     }
 
-    /// Carries one emission through the translator to its outcome and
-    /// delivers it. A translation that panics is an outcome that never came
-    /// back: Unanswered, delivered with its emission. A delivery waits for
-    /// room in the receptor: a return is held, never dropped. A receptor no longer reachable takes nothing.
-    async fn deliver(&mut self, sent: Sent) {
+    /// Carries one emission through the translator and delivers it with
+    /// what came of it: its outcome, or unobserved, Rejected or Unanswered.
+    /// The emission goes into the blocking thread and comes back out of it
+    /// beside what was translated; a translation that panics is caught
+    /// there, and is Unanswered. A delivery waits for room in the receptor:
+    /// a return is held, never dropped. A receptor no longer reachable
+    /// takes nothing.
+    ///
+    /// The blocking thread gives nothing back only where it never ran, the
+    /// runtime shutting down: then the emission is lost with the carrier,
+    /// which ends, and its organism dies Failed.
+    async fn deliver(&mut self, sent: Sent) -> Result<(), tokio::task::JoinError> {
         #[cfg(feature = "trace")]
         self.trace.record(self.organ, Step::Carrying);
-        let sent = Arc::new(sent);
-        let carried = Arc::clone(&sent);
         let translator = Arc::clone(&self.translator);
-        let outcome = tokio::task::spawn_blocking(move || translator.translate(&carried)).await;
-        let reception = match outcome {
-            Ok(outcome) => Reception::observed(outcome),
-            Err(_) => match Arc::try_unwrap(sent) {
-                Ok(sent) => Reception::unobserved(sent, Unobserved::Unanswered),
-                Err(_) => return,
-            },
+        let (sent, translated) = tokio::task::spawn_blocking(move || {
+            let translated = std::panic::catch_unwind(AssertUnwindSafe(|| translator.translate(&sent)))
+                .unwrap_or(Translated::Unanswered);
+            (sent, translated)
+        })
+        .await?;
+        let reception = match translated {
+            Translated::Observed(outcome) => Reception::observed(sent, outcome),
+            Translated::Rejected(rejection) => {
+                Reception::unobserved(sent, Unobserved::Rejected(rejection))
+            }
+            Translated::Unanswered => Reception::unobserved(sent, Unobserved::Unanswered),
         };
         #[cfg(feature = "trace")]
         self.trace.record(self.organ, Step::Carried);
@@ -225,5 +260,6 @@ where
                 .send(&receptor, Asker::Organ(self.gauge.organ()), reception)
                 .await;
         }
+        Ok(())
     }
 }

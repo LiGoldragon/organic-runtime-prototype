@@ -28,12 +28,13 @@ impl Receptive for Memory {
         }
     }
 
-    async fn emission_posting(&mut self, emitter: &Emitter, posting: Posting_Data) {
-        let (note_id, state) = match posting {
-            Posting_Data::Posted(note_id) => (note_id, State::Posted),
-            Posting_Data::Refused(note_id) => (note_id, State::Refused),
+    async fn emission_posting(&mut self, emitter: &Emitter, post: Emission, posting: Posting_Data) {
+        let Emission::Post(post) = post;
+        let state = match posting {
+            Posting_Data::Posted(_) => State::Posted,
+            Posting_Data::Refused(_) => State::Refused,
         };
-        self.notes.land(&note_id, state);
+        self.notes.land(&post.note_id, state);
         self.notes.fly_next(emitter);
     }
 

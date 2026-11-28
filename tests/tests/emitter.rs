@@ -2,15 +2,18 @@
 //! of the emitter wave asks, each a test that runs. The translator of the
 //! note organism's end is the test's own, given at start beside the seed:
 //! `Rehearsing` reads its rehearsal from the first word of a note
-//! (`slow <milliseconds>`, `refuse`, `lose`); `Recording` keeps every Post
-//! it is given in its own store.
+//! (`slow <milliseconds>`, `refuse`, `reject`, `garble`, `unanswer`,
+//! `lose`); `Recording` keeps every Post it is given in its own store;
+//! `Foreign` answers with an id of the outside's own.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use note::organism::Organ;
 use organic_runtime::trace::{Event, Record, Step};
-use organic_runtime::{Bound, Carrier, Death, Deliverable, Translating, Unobserved, Unsent};
+use organic_runtime::{
+    Bound, Carrier, Death, Deliverable, Rejection, Translated, Translating, Unobserved, Unsent,
+};
 use tokio::time::Instant;
 
 use note::emission::{self, Post_Data, Posting_Data};
@@ -20,8 +23,11 @@ use note::signal::{Input, Note, NoteId, Output, State, Text};
 /// The test's translator of the note organism's end. It posts nowhere, and
 /// reads its rehearsal from the first word of the text, as a translator
 /// reads words: `slow <milliseconds>` posts after that long; `refuse` is
-/// refused; `lose` never comes back (the translation panics, the outcome is
-/// lost); anything else is posted at once.
+/// refused by the outside; `reject` is rejected Unadmitted and `garble`
+/// Undecodable, before any call; `unanswer` is yielded Unanswered, as a
+/// translator yields an outcome it knows never came back; `lose` never
+/// comes back (the translation panics, the outcome is lost); anything else
+/// is posted at once.
 struct Rehearsing;
 
 impl Rehearsing {
@@ -33,7 +39,7 @@ impl Rehearsing {
 impl Translating<emission::Input> for Rehearsing {
     type Outcome = emission::Output;
 
-    fn translate(&self, sent: &emission::Input) -> emission::Output {
+    fn translate(&self, sent: &emission::Input) -> Translated<emission::Output> {
         let emission::Input::Post(post) = sent;
         let mut words = post.text.0.split_whitespace();
         let posting = match words.next() {
@@ -43,10 +49,13 @@ impl Translating<emission::Input> for Rehearsing {
                 Posting_Data::Posted(post.note_id.clone())
             }
             Some("refuse") => Posting_Data::Refused(post.note_id.clone()),
+            Some("reject") => return Translated::Rejected(Rejection::Unadmitted),
+            Some("garble") => return Translated::Rejected(Rejection::Undecodable),
+            Some("unanswer") => return Translated::Unanswered,
             Some("lose") => panic!("the rehearsing translator loses the outcome, as asked"),
             _ => Posting_Data::Posted(post.note_id.clone()),
         };
-        emission::Output::Posting(posting)
+        Translated::Observed(emission::Output::Posting(posting))
     }
 }
 
@@ -275,22 +284,23 @@ async fn one_emission_in_flight_at_a_time() {
 struct Slow(i64);
 
 /// Its translator: it sleeps its duration, then answers the emission's own
-/// integer.
+/// integer, negated.
 struct Sleeping {
     duration: Duration,
 }
 
 impl Translating<Slow> for Sleeping {
     type Outcome = i64;
-    fn translate(&self, sent: &Slow) -> i64 {
+    fn translate(&self, sent: &Slow) -> Translated<i64> {
         std::thread::sleep(self.duration);
-        sent.0
+        Translated::Observed(-sent.0)
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Returned {
-    Observed(i64),
+    /// The emission's integer, then its outcome.
+    Observed(i64, i64),
     Unobserved(i64, Unobserved),
 }
 
@@ -298,8 +308,8 @@ impl Deliverable<Slow, i64> for Returned {
     /// The carrier records as the note organism.
     type Organ = Organ;
 
-    fn observed(outcome: i64) -> Self {
-        Returned::Observed(outcome)
+    fn observed(sent: Slow, outcome: i64) -> Self {
+        Returned::Observed(sent.0, outcome)
     }
     fn unobserved(sent: Slow, unobserved: Unobserved) -> Self {
         Returned::Unobserved(sent.0, unobserved)
@@ -357,9 +367,9 @@ async fn a_saturated_end_yields_the_emission_back() {
     assert_eq!(
         returned,
         vec![
-            Returned::Observed(1),
-            Returned::Observed(2),
-            Returned::Observed(3)
+            Returned::Observed(1, -1),
+            Returned::Observed(2, -2),
+            Returned::Observed(3, -3)
         ]
     );
     carrier.close().await;
@@ -488,7 +498,7 @@ struct Recording {
 impl Translating<emission::Input> for Recording {
     type Outcome = emission::Output;
 
-    fn translate(&self, sent: &emission::Input) -> emission::Output {
+    fn translate(&self, sent: &emission::Input) -> Translated<emission::Output> {
         let emission::Input::Post(post) = sent;
         self.store
             .0
@@ -496,10 +506,10 @@ impl Translating<emission::Input> for Recording {
             .expect("the store is never poisoned")
             .push(post.clone());
         let note_id = post.note_id.clone();
-        emission::Output::Posting(match self.answer {
+        Translated::Observed(emission::Output::Posting(match self.answer {
             Answer::Posted => Posting_Data::Posted(note_id),
             Answer::Refused => Posting_Data::Refused(note_id),
-        })
+        }))
     }
 }
 
@@ -568,4 +578,65 @@ async fn two_organisms_each_with_its_own_translator() {
     assert_eq!(refusing_probe.record.count(Probe::event(Step::Carried)), 3);
     assert_eq!(posting_life.stop().await, Death::Stopped);
     assert_eq!(refusing_life.stop().await, Death::Stopped);
+}
+
+/// 8. A translator yields Rejected or Unanswered where it foresees no
+/// outcome, and panics for nothing: the carrier delivers each with its
+/// emission, unobserved, and the note organism lands each so; the carrier
+/// goes on.
+#[tokio::test]
+async fn rejected_and_unanswered_land_unobserved() {
+    let probe = Probe::new();
+    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    Probe::say(&handle, "reject this one").await;
+    Probe::say(&handle, "garble this one").await;
+    Probe::say(&handle, "unanswer this one").await;
+    Probe::say(&handle, "and post this one").await;
+    assert_eq!(
+        Probe::landed(&handle, 0).await,
+        State::Unobserved(Unobserved::Rejected(Rejection::Unadmitted))
+    );
+    assert_eq!(
+        Probe::landed(&handle, 1).await,
+        State::Unobserved(Unobserved::Rejected(Rejection::Undecodable))
+    );
+    assert_eq!(
+        Probe::landed(&handle, 2).await,
+        State::Unobserved(Unobserved::Unanswered)
+    );
+    assert_eq!(Probe::landed(&handle, 3).await, State::Posted);
+    assert_eq!(probe.record.count(Probe::event(Step::Carried)), 4);
+    assert_eq!(life.stop().await, Death::Stopped);
+}
+
+/// A translator whose outcome carries no id of ours: it answers every Post
+/// with the outside's own id, as a dialed connection to another Nexus
+/// would.
+struct Foreign;
+
+impl Translating<emission::Input> for Foreign {
+    type Outcome = emission::Output;
+
+    fn translate(&self, _sent: &emission::Input) -> Translated<emission::Output> {
+        Translated::Observed(emission::Output::Posting(Posting_Data::Posted(NoteId(-7))))
+    }
+}
+
+/// 9. An outcome is matched by the emission it returns with, not by
+/// anything in it: every note lands Posted though no outcome names its id.
+#[tokio::test]
+async fn an_outcome_is_matched_by_its_emission() {
+    let probe = Probe::new();
+    let (handle, life) = Organism::start(
+        probe.seed(64, 4),
+        Translators { emission: Foreign },
+        probe.probes(),
+    );
+    for text in ["first", "second", "third"] {
+        Probe::say(&handle, text).await;
+    }
+    for note_id in 0..3 {
+        assert_eq!(Probe::landed(&handle, note_id).await, State::Posted);
+    }
+    assert_eq!(life.stop().await, Death::Stopped);
 }

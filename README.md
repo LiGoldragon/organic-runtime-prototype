@@ -6,7 +6,7 @@ and a bounded mpsc queue for each organism.
 
 | crate | is |
 |---|---|
-| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Share`, `Observation`) |
+| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Translated`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Share`, `Observation`) |
 | `lock` | the lock organism |
 | `flow` | the flow organism, which holds the lock organism as its organ |
 | `note` | the note organism, the Communication Nexus in small: an emitter with one end, whose translator is given at start (`Translators`) |
@@ -61,19 +61,52 @@ A body sends an emission into an end of the `Emitter`, the generated
 struct of ends it is handed; the send never waits, and what the end does
 not take is given back as `Unsent`. Behind each end a `Carrier` holds the
 translator of that end, carries one emission at a time through it on a
-blocking thread, and delivers what came of it into the receptor: the
-outcome, or the emission with `Unobserved` (a translation that panics is
-`Unanswered`).
+blocking thread, and delivers what came of it into the receptor, always
+with the emission: its outcome, or `Unobserved`.
 
 The trait is on the thing held, not on the emission. The emission stays
-plain data; the translator takes it as input:
+plain data; the translator takes it as input, and yields what came of it:
 
 ```rust
+pub enum Translated<Outcome> {
+    Observed(Outcome),
+    Rejected(Rejection),
+    Unanswered,
+}
+
 pub trait Translating<Sent> {
     type Outcome;
-    fn translate(&self, sent: &Sent) -> Self::Outcome;
+    fn translate(&self, sent: &Sent) -> Translated<Self::Outcome>;
 }
 ```
+
+A translator panics for nothing it can foresee: what it refuses before the
+call it yields `Rejected`, and an outcome it knows never came back
+`Unanswered`. A translation that panics all the same is caught on the
+blocking thread, and is `Unanswered`. `Unsubmitted` is the carrier's own,
+for an emission no translator took, and no translator yields it.
+
+The emission goes into the blocking thread and comes back out of it beside
+what was translated, so it returns in every case, with no copy of it held.
+The carrier delivers `Observed` by `observed`, and `Rejected` and
+`Unanswered` by `unobserved`, as `Unobserved::Rejected(rejection)` and
+`Unobserved::Unanswered`:
+
+```rust
+pub trait Deliverable<Sent, Outcome> {
+    fn observed(sent: Sent, outcome: Outcome) -> Self;
+    fn unobserved(sent: Sent, unobserved: Unobserved) -> Self;
+}
+```
+
+A body for a return is given back the emission, and matches what returned
+by it: the note organism's bodies take the note's id from the returned
+`Post`, never from the outcome, so no translator is relied on to copy an id
+of ours into it. An end is general, and a translator is one kind behind it:
+a dialed Signal connection to another Nexus, whose Output carries no id of
+ours, would be another. The blocking thread gives nothing back only where
+it never ran, the runtime shutting down; then the carrier ends, the
+emission lost with it, and its organism dies `Failed`.
 
 A translator is live, not data, so it is no part of the `Seed`, which is
 read from a datom. It is given at start beside the seed, one for each end,
@@ -94,10 +127,11 @@ where
 Where the translator stands is open; moving it changes only what
 implements `Translating`. In this prototype it is the test's own:
 `tests/tests/emitter.rs` gives `Rehearsing`, which reads its rehearsal from
-the first word of a note (`slow <milliseconds>`, `refuse`, `lose`), and
-`Recording`, which keeps every Post in its own store; two note organisms
-in one process, each with its own, see neither the other's emissions nor
-its outcomes.
+the first word of a note (`slow <milliseconds>`, `refuse`, `reject`,
+`garble`, `unanswer`, `lose`), `Recording`, which keeps every Post in its
+own store, and `Foreign`, whose every outcome carries an id of the
+outside's own; two note organisms in one process, each with its own, see
+neither the other's emissions nor its outcomes.
 
 ## The introspective build
 

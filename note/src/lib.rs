@@ -191,7 +191,9 @@ pub mod organism {
             input: Input,
             answer: oneshot::Sender<Output>,
         },
-        Emission(emission::Output),
+        /// An emission returned with its outcome.
+        Emission(emission::Input, emission::Output),
+        /// An emission returned unobserved.
         EmissionUnobserved(emission::Input, Unobserved),
     }
 
@@ -199,8 +201,8 @@ pub mod organism {
         #[cfg(any(feature = "trace", feature = "introspective"))]
         type Organ = Organ;
 
-        fn observed(outcome: emission::Output) -> Self {
-            Reception::Emission(outcome)
+        fn observed(sent: emission::Input, outcome: emission::Output) -> Self {
+            Reception::Emission(sent, outcome)
         }
 
         fn unobserved(sent: emission::Input, unobserved: Unobserved) -> Self {
@@ -244,7 +246,8 @@ pub mod organism {
 
     /// The bodies: one for each input and one for each return, written by
     /// hand on the memory, handed the ends of the emitter. A body for a
-    /// return answers nobody.
+    /// return answers nobody; it is given back the emission it returns, by
+    /// which it matches what returned.
     pub trait Receptive {
         fn say(
             &mut self,
@@ -259,6 +262,7 @@ pub mod organism {
         fn emission_posting(
             &mut self,
             emitter: &Emitter,
+            post: emission::Input,
             posting: emission::Posting_Data,
         ) -> impl std::future::Future<Output = ()> + Send;
         fn emission_unobserved(
@@ -362,12 +366,12 @@ pub mod organism {
                                 Err(death) => break death,
                             }
                         }
-                        Some(Reception::Emission(emission::Output::Posting(posting))) => {
+                        Some(Reception::Emission(post, emission::Output::Posting(posting))) => {
                             #[cfg(feature = "introspective")]
                             self.gauge.taken();
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Note, Step::Received);
-                            if let Err(death) = Body::new(self.memory.emission_posting(&self.emitter, posting)).run().await {
+                            if let Err(death) = Body::new(self.memory.emission_posting(&self.emitter, post, posting)).run().await {
                                 break death;
                             }
                         }
