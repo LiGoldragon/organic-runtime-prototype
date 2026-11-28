@@ -37,10 +37,17 @@ impl Probe {
     }
 
     fn flow_seed(&self, bound: i64, next_lock_id: i64) -> flow::organism::Seed {
+        self.flow_seed_holding(bound, next_lock_id, flow::matrix::Flows(Vec::new()))
+    }
+
+    fn flow_seed_holding(
+        &self,
+        bound: i64,
+        next_lock_id: i64,
+        flows: flow::matrix::Flows,
+    ) -> flow::organism::Seed {
         flow::organism::Seed {
-            memory: flow::matrix::Memory {
-                flows: flow::matrix::Flows(Vec::new()),
-            },
+            memory: flow::matrix::Memory { flows },
             bound: Bound::new(bound).expect("a bound the queue takes"),
             lock: self.lock_seed(64, next_lock_id),
             trace: self.trace.clone(),
@@ -217,6 +224,61 @@ async fn open_waits_downward_on_the_lock_organism() {
         .filter_map(|line| line.split_whitespace().next())
         .collect();
     assert_eq!(dependencies, vec!["organic-runtime", "tokio"]);
+}
+
+/// Close releases the flow's lock in the organ, and is answered Closed only
+/// on Released: the organ's answer is what the test sees. A flow whose lock
+/// the organ does not hold is closed, and answered Refused.
+#[tokio::test]
+async fn close_releases_the_lock_in_the_organ() {
+    use flow::signal::{Input, Output};
+
+    let probe = Probe::new();
+    let (handle, life) = flow::organism::Organism::start(probe.flow_seed_holding(
+        64,
+        0,
+        flow::matrix::Flows(vec![flow::matrix::Flow {
+            flow_name: Probe::flow_name("ghost"),
+            lock_id: lock::signal::LockId(7),
+        }]),
+    ));
+    assert_eq!(
+        handle.ask(Input::Open(Probe::flow_name("alpha"))).await,
+        Ok(Output::Opened(Probe::flow_name("alpha")))
+    );
+    assert_eq!(
+        handle.ask(Input::Close(Probe::flow_name("alpha"))).await,
+        Ok(Output::Closed(Probe::flow_name("alpha"))),
+        "the organ answered Released: the lock is no longer held"
+    );
+    assert_eq!(
+        handle.ask(Input::Close(Probe::flow_name("alpha"))).await,
+        Ok(Output::Refused(Probe::flow_name("alpha"))),
+        "the flow is gone"
+    );
+    assert_eq!(
+        handle.ask(Input::Close(Probe::flow_name("ghost"))).await,
+        Ok(Output::Refused(Probe::flow_name("ghost"))),
+        "the organ answered Unknown: it held no lock 7"
+    );
+    assert_eq!(
+        handle.ask(Input::Close(Probe::flow_name("ghost"))).await,
+        Ok(Output::Refused(Probe::flow_name("ghost"))),
+        "the ghost was removed though its lock was not released"
+    );
+    assert_eq!(
+        probe.steps(Organ::Lock),
+        vec![
+            Step::Received,
+            Step::Answered,
+            Step::Received,
+            Step::Answered,
+            Step::Received,
+            Step::Answered,
+        ],
+        "the organ was asked by the open, the first close and the ghost's first close"
+    );
+    assert_eq!(life.stop().await, Death::Stopped);
 }
 
 /// 3. A stop: the receptor closes, the held and the queued senders are each

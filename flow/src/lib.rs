@@ -15,8 +15,10 @@
 //!
 //! ```ethos sketch
 //! Matrix
-//! [ :flow:signal:[ FlowName ] ]
-//! [ Flows.⟦FlowName⟧ ]
+//! [ :flow:signal:[ FlowName ]
+//!   :lock:signal:[ LockId ] ]
+//! [ Flow.{ FlowName LockId }
+//!   Flows.⟦Flow⟧ ]
 //! ```
 //!
 //! ```ethos sketch
@@ -50,10 +52,19 @@ pub mod signal {
 }
 
 pub mod matrix {
+    use lock::signal::LockId;
+
     use super::signal::FlowName;
 
+    /// An open flow, and the lock its organ holds for it.
     #[derive(Debug, PartialEq, Eq)]
-    pub struct Flows(pub Vec<FlowName>);
+    pub struct Flow {
+        pub flow_name: FlowName,
+        pub lock_id: LockId,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Flows(pub Vec<Flow>);
 
     /// The whole of the Matrix file.
     #[derive(Debug, PartialEq, Eq)]
