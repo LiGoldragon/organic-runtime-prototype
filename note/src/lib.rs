@@ -37,6 +37,7 @@
 //!
 //! ```ethos sketch
 //! Organism
+//! []
 //! [ :note:signal ]
 //! [ :note:emission ]
 //! [ :note:matrix ]
