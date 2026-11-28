@@ -1,0 +1,12 @@
+[package]
+name = "fault"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+trace = ["organic-runtime/trace", "lock/trace"]
+
+[dependencies]
+organic-runtime = { workspace = true }
+tokio = { workspace = true }
+lock = { workspace = true }

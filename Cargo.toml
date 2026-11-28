@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["organic-runtime", "lock", "flow", "fault", "tests"]
+
+[workspace.dependencies]
+tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros"] }
+organic-runtime = { path = "organic-runtime" }
+lock = { path = "lock" }
+flow = { path = "flow" }
+fault = { path = "fault" }

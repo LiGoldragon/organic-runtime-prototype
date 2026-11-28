@@ -1,0 +1,11 @@
+[package]
+name = "organism-tests"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+organic-runtime = { workspace = true, features = ["trace"] }
+lock = { workspace = true, features = ["trace"] }
+flow = { workspace = true, features = ["trace"] }
+fault = { workspace = true, features = ["trace"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
