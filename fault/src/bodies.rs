@@ -26,7 +26,11 @@ impl Receptive for Memory {
     async fn crowd(&mut self, organs: &Organs, lock_name_vector: Vec<LockName>) -> Output {
         let mut asking: Vec<_> = lock_name_vector
             .into_iter()
-            .map(|lock_name| Some(Box::pin(organs.lock.ask(lock::signal::Input::Lock(lock_name)))))
+            .map(|lock_name| {
+                Some(Box::pin(
+                    organs.lock.ask(lock::signal::Input::Lock(lock_name)),
+                ))
+            })
             .collect();
         let mut answered = Vec::new();
         std::future::poll_fn(|context| {

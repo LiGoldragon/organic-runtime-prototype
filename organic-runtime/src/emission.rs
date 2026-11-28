@@ -236,8 +236,9 @@ where
         self.trace.record(self.organ, Step::Carrying);
         let translator = Arc::clone(&self.translator);
         let (sent, translated) = tokio::task::spawn_blocking(move || {
-            let translated = std::panic::catch_unwind(AssertUnwindSafe(|| translator.translate(&sent)))
-                .unwrap_or(Translated::Unanswered);
+            let translated =
+                std::panic::catch_unwind(AssertUnwindSafe(|| translator.translate(&sent)))
+                    .unwrap_or(Translated::Unanswered);
             (sent, translated)
         })
         .await?;

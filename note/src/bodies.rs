@@ -15,7 +15,10 @@ impl Receptive for Memory {
     async fn say(&mut self, emitter: &Emitter, text: Text) -> Output {
         let note_id = NoteId(self.notes.note_id.0);
         let Some(next) = note_id.0.checked_add(1) else {
-            panic!("the note ids are exhausted: no Integer follows {}", note_id.0);
+            panic!(
+                "the note ids are exhausted: no Integer follows {}",
+                note_id.0
+            );
         };
         self.notes.note_id.0 = next;
         self.notes.note_vector.push(Note {

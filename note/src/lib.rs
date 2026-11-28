@@ -281,10 +281,8 @@ pub mod organism {
             probes: Probes,
         ) -> (Handle, Life)
         where
-            Emission: Translating<emission::Input, Outcome = emission::Output>
-                + Send
-                + Sync
-                + 'static,
+            Emission:
+                Translating<emission::Input, Outcome = emission::Output> + Send + Sync + 'static,
         {
             let Probes {
                 #[cfg(feature = "trace")]

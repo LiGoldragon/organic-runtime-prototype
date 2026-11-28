@@ -185,7 +185,8 @@ impl Probe {
 #[tokio::test]
 async fn say_is_answered_before_the_outcome_exists() {
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     let asked = Instant::now();
     let note_id = Probe::say(&handle, "slow 400 a slow note").await;
     let answered = asked.elapsed();
@@ -205,7 +206,8 @@ async fn say_is_answered_before_the_outcome_exists() {
 #[tokio::test]
 async fn the_outcome_enters_by_the_receptor() {
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     Probe::say(&handle, "hello").await;
     Probe::say(&handle, "refuse this one").await;
     assert_eq!(Probe::landed(&handle, 0).await, State::Posted);
@@ -223,7 +225,8 @@ async fn the_outcome_enters_by_the_receptor() {
 #[tokio::test]
 async fn one_emission_in_flight_at_a_time() {
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     let (first, second, third) = tokio::join!(
         Probe::say(&handle, "slow 60 first"),
         Probe::say(&handle, "slow 60 second"),
@@ -383,7 +386,8 @@ async fn a_saturated_end_yields_the_emission_back() {
 #[tokio::test]
 async fn the_note_organism_never_saturates_its_end() {
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 1), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 1), Rehearsing::translators(), probe.probes());
     for index in 0..4 {
         let asked = Instant::now();
         Probe::say(&handle, "slow 40 one of four").await;
@@ -403,7 +407,8 @@ async fn the_note_organism_never_saturates_its_end() {
 #[tokio::test]
 async fn unobserved_returns_with_its_post() {
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     Probe::say(&handle, "lose this one").await;
     Probe::say(&handle, "and post this one").await;
     assert_eq!(
@@ -422,7 +427,8 @@ async fn unobserved_returns_with_its_post() {
 async fn dying_with_a_post_in_flight() {
     // Stopped.
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     Probe::say(&handle, "slow 200 in flight").await;
     Probe::say(&handle, "waiting").await;
     Probe::say(&handle, "also waiting").await;
@@ -448,7 +454,8 @@ async fn dying_with_a_post_in_flight() {
 
     // Every handle dropped, a Post in flight.
     let probe = Probe::new();
-    let (handle, mut life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, mut life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     Probe::say(&handle, "slow 200 in flight").await;
     Probe::say(&handle, "waiting").await;
     probe.record.reached(Probe::event(Step::Carrying)).await;
@@ -587,7 +594,8 @@ async fn two_organisms_each_with_its_own_translator() {
 #[tokio::test]
 async fn rejected_and_unanswered_land_unobserved() {
     let probe = Probe::new();
-    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
+    let (handle, life) =
+        Organism::start(probe.seed(64, 4), Rehearsing::translators(), probe.probes());
     Probe::say(&handle, "reject this one").await;
     Probe::say(&handle, "garble this one").await;
     Probe::say(&handle, "unanswer this one").await;

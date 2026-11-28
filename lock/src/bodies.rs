@@ -11,7 +11,10 @@ impl Receptive for Memory {
     async fn lock(&mut self, lock_name: LockName) -> Output {
         let lock_id = LockId(self.locks.lock_id.0);
         let Some(next) = lock_id.0.checked_add(1) else {
-            panic!("the lock ids are exhausted: no Integer follows {}", lock_id.0);
+            panic!(
+                "the lock ids are exhausted: no Integer follows {}",
+                lock_id.0
+            );
         };
         self.locks.lock_id.0 = next;
         self.locks.lock_vector.push(Lock {
