@@ -3,7 +3,11 @@ resolver = "3"
 members = ["organic-runtime", "lock", "flow", "fault", "note", "tests"]
 
 [workspace.dependencies]
-tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros"] }
+# Registry feature closure: the build base's set builds tokio 1.53.1 with
+# io-util, net, signal and tracing, and mio 1.2.3 with log, so Cargo.nix
+# must resolve the crates those features attach.
+tokio = { version = "1.53", default-features = false, features = ["sync", "rt", "macros", "io-util", "net", "signal", "tracing"] }
+mio = { version = "1.2", features = ["log"] }
 organic-runtime = { path = "organic-runtime" }
 lock = { path = "lock" }
 flow = { path = "flow" }

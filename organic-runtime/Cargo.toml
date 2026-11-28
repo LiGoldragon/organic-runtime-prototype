@@ -11,4 +11,7 @@ datom = ["dep:datom-codec"]
 
 [dependencies]
 tokio = { workspace = true }
-datom-codec = { git = "https://github.com/LiGoldragon/datom-codec", rev = "09a0526", default-features = false, optional = true }
+# The build base's set builds mio with log (see the workspace manifest).
+mio = { workspace = true }
+# The build base's set builds datom-codec and protos with rkyv.
+datom-codec = { git = "https://github.com/LiGoldragon/datom-codec", rev = "09a0526", default-features = false, features = ["rkyv"], optional = true }
