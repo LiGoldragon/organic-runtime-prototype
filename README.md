@@ -6,7 +6,7 @@ and a bounded mpsc queue for each organism.
 
 | crate | is |
 |---|---|
-| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Observation`) |
+| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Share`, `Observation`) |
 | `lock` | the lock organism |
 | `flow` | the flow organism, which holds the lock organism as its organ |
 | `note` | the note organism, the Communication Nexus in small: an emitter with one end, whose translator is given at start (`Translators`) |
@@ -112,11 +112,16 @@ rest of the startup configuration; the `Observer` it reports to is given at
 start in `Probes`:
 
 ```datom
-{ [ 32 48 ] { 16 100 } 500 }
+{ [ { 1 2 } { 3 4 } ] { { 1 4 } 100 } 500 }
 ```
 
-Filling at 32 and at 48 signals queued; Surging at 16 more within 100
-milliseconds; HeldLong at 500 milliseconds.
+Filling at half and at three quarters of the bound; Surging at a quarter of
+it more within 100 milliseconds; HeldLong at 500 milliseconds. A level and
+the rise are each a `Share`, part then whole, refused where the seed is
+read (`ShareRefusal`) if the whole is below one or the part is not between
+one and the whole. The `Signals` each stands for are worked out once at
+start, by the `Gauge`, from that organism's bound, rounded up; so one
+`Watch` serves organisms of any bound. `Filled` stays a count.
 
 The generated part, in each organism's `src/lib.rs` under
 `#[cfg(feature = "introspective")]`: the `Gauge` of its receptor, made at

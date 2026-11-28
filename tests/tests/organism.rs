@@ -107,11 +107,12 @@ impl Probe {
     /// tests read.
     #[cfg(feature = "introspective")]
     fn watch() -> organic_runtime::introspective::Watch {
-        use organic_runtime::introspective::{Milliseconds, Rise, Surge, Watch};
+        use organic_runtime::introspective::{Milliseconds, Rise, Share, Surge, Watch};
         Watch {
             level_vector: Vec::new(),
             surge: Surge {
-                rise: Rise(i64::MAX),
+                // The whole bound more within no time: no surge.
+                rise: Rise(Share::new(1, 1).expect("a share")),
                 milliseconds: Milliseconds(0),
             },
             milliseconds: Milliseconds(i64::MAX),

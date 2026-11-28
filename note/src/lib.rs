@@ -280,7 +280,7 @@ pub mod organism {
             } = probes;
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
-            let gauge = Arc::new(Gauge::new(Organ::Note, seed.watch, observer));
+            let gauge = Arc::new(Gauge::new(Organ::Note, seed.watch, seed.bound, observer));
             let (emission, emission_carrier) = Carrier::start(
                 seed.emission,
                 translators.emission,

@@ -15,20 +15,28 @@
 //!                 Surging.{ Organ Filled Milliseconds }
 //!                 Held.Wait
 //!                 HeldLong.{ Wait Milliseconds } ]
-//!   Level.Integer
-//!   Rise.Integer
+//!   Share.{ Integer Integer }
+//!   Level.Share
+//!   Rise.Share
 //!   Surge.{ Rise Milliseconds }
-//!   Watch.{ ⟦Level⟧ Surge Milliseconds } ]
+//!   Watch.{ ⟦Level⟧ Surge Milliseconds }
+//!   Signals.Integer ]
 //! ```
 //!
 //! What is watched, and at what levels, is each organism's `Watch`, read
-//! from the startup configuration into its seed. Filling at 32 and at 48
-//! signals queued; Surging at 16 more within 100 milliseconds; HeldLong at
-//! 500 milliseconds:
+//! from the startup configuration into its seed. A level and a rise are
+//! each a share of the receptor's bound, part then whole, so one watch
+//! serves organisms of any bound: Filling at half and at three quarters of
+//! the bound; Surging at a quarter of it more within 100 milliseconds;
+//! HeldLong at 500 milliseconds:
 //!
 //! ```datom
-//! { [ 32 48 ] { 16 100 } 500 }
+//! { [ { 1 2 } { 3 4 } ] { { 1 4 } 100 } 500 }
 //! ```
+//!
+//! The number of signals each share stands for is worked out once at
+//! start, from that organism's bound, rounded up: a share of a bound of 64
+//! at { 1 2 } is 32 signals; of a bound of 3, 2.
 //!
 //! Nothing here runs unless a signal is sent or taken: a send is measured as
 //! it is made, and the one timer is armed only while a sender is held.
@@ -113,13 +121,68 @@ pub enum Observation {
     HeldLong(HeldLong_Data),
 }
 
-/// A number of signals queued at which Filling is reported.
+/// A share of a receptor's bound: a part of a whole. Its integers are
+/// private and checked where the seed is read, so a seed cannot hold a
+/// share that is none: the whole is one at least, and the part is between
+/// one and the whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Level(pub i64);
+pub struct Share {
+    part: i64,
+    whole: i64,
+}
 
-/// How many signals more make a surge.
+/// Why two Integers are not a share. Tentative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rise(pub i64);
+pub enum ShareRefusal {
+    /// A whole is one at least.
+    WholeBelowOne(i64),
+    /// A part is one at least.
+    PartBelowOne(i64),
+    /// A part is the whole at most.
+    PartAboveWhole(i64),
+}
+
+impl Share {
+    pub fn new(part: i64, whole: i64) -> Result<Self, ShareRefusal> {
+        if whole < 1 {
+            Err(ShareRefusal::WholeBelowOne(whole))
+        } else if part < 1 {
+            Err(ShareRefusal::PartBelowOne(part))
+        } else if part > whole {
+            Err(ShareRefusal::PartAboveWhole(part))
+        } else {
+            Ok(Self { part, whole })
+        }
+    }
+
+    pub fn part(&self) -> i64 {
+        self.part
+    }
+
+    pub fn whole(&self) -> i64 {
+        self.whole
+    }
+
+    /// The number of signals this share of the bound stands for, rounded
+    /// up: one at least, and the bound at most.
+    pub fn signals(&self, bound: Bound) -> Signals {
+        let (room, part, whole) = (bound.room() as u128, self.part as u128, self.whole as u128);
+        Signals((room * part).div_ceil(whole) as i64)
+    }
+}
+
+/// A number of signals: what a share stands for at one receptor, worked out
+/// once at start from its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signals(pub i64);
+
+/// A share of the bound queued at which Filling is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Level(pub Share);
+
+/// A share of the bound more that makes a surge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rise(pub Share);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Surge {
@@ -174,11 +237,16 @@ impl Observer {
 }
 
 /// What the introspective build keeps of one receptor: the organism it is
-/// of, its watch, where it reports, and its reading. Shared by the
-/// organism, which takes signals out, and every handle, which sends them in.
+/// of, its watch, the signals each of its shares stands for, where it
+/// reports, and its reading. Shared by the organism, which takes signals
+/// out, and every handle, which sends them in.
 pub struct Gauge {
     organ: Organ,
     watch: Watch,
+    /// The signals queued at which Filling is reported, one for each level.
+    filling: Vec<Signals>,
+    /// The signals more that make a surge.
+    surging: Signals,
     observer: Arc<Observer>,
     reading: Mutex<Reading>,
 }
@@ -198,10 +266,18 @@ struct Sample {
 }
 
 impl Gauge {
-    pub fn new(organ: Organ, watch: Watch, observer: Arc<Observer>) -> Self {
+    /// The gauge of a receptor of that bound: each share of its watch is
+    /// worked out here, once, into signals.
+    pub fn new(organ: Organ, watch: Watch, bound: Bound, observer: Arc<Observer>) -> Self {
         let filled = Filled(0);
         Self {
             organ,
+            filling: watch
+                .level_vector
+                .iter()
+                .map(|level| level.0.signals(bound))
+                .collect(),
+            surging: watch.surge.rise.0.signals(bound),
             watch,
             observer,
             reading: Mutex::new(Reading {
@@ -285,13 +361,13 @@ impl Gauge {
         reading.filled.0 += 1;
         reading.record(now, self.watch.surge.milliseconds.duration());
         let filled = reading.filled;
-        if self.watch.level_vector.iter().any(|level| level.0 == filled.0) {
+        if self.filling.iter().any(|signals| signals.0 == filled.0) {
             self.observer.report(Observation::Filling(Filling_Data {
                 organ: self.organ,
                 filled,
             }));
         }
-        if let Some(began) = reading.surged(self.watch.surge.rise) {
+        if let Some(began) = reading.surged(self.surging) {
             self.observer.report(Observation::Surging(Surging_Data {
                 organ: self.organ,
                 filled,
@@ -322,7 +398,7 @@ impl Reading {
 
     /// When the queue last left its lowest within the surge's time, if it
     /// has risen from there by the rise.
-    fn surged(&self, rise: Rise) -> Option<Instant> {
+    fn surged(&self, rise: Signals) -> Option<Instant> {
         let mut lowest = 0;
         for (index, sample) in self.sample_vector.iter().enumerate() {
             if sample.filled.0 <= self.sample_vector[lowest].filled.0 {

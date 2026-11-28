@@ -165,7 +165,7 @@ pub mod organism {
             } = probes;
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
-            let gauge = Arc::new(Gauge::new(Organ::Lock, seed.watch, observer));
+            let gauge = Arc::new(Gauge::new(Organ::Lock, seed.watch, seed.bound, observer));
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,

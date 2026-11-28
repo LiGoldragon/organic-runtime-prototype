@@ -195,7 +195,7 @@ pub mod organism {
             let lock = lock.held_by(Asker::Organ(Organ::Flow));
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
-            let gauge = Arc::new(Gauge::new(Organ::Flow, seed.watch, observer));
+            let gauge = Arc::new(Gauge::new(Organ::Flow, seed.watch, seed.bound, observer));
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,
