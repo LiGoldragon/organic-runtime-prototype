@@ -1,6 +1,6 @@
 //! Written by hand: the bodies of the fault fixture, and nothing else.
 
-use lock::{LockId, LockName};
+use lock::signal::{LockId, LockName};
 
 use crate::matrix::Memory;
 use crate::organism::{Organs, Receptive};

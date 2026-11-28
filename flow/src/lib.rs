@@ -15,7 +15,7 @@
 //!
 //! ```ethos sketch
 //! Matrix
-//! [ :flow:[ FlowName ] ]
+//! [ :flow:signal:[ FlowName ] ]
 //! [ Flows.⟦FlowName⟧ ]
 //! ```
 //!
@@ -31,14 +31,9 @@
 
 mod bodies;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct FlowName(pub String);
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Flows(pub Vec<FlowName>);
-
 pub mod signal {
-    use super::FlowName;
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct FlowName(pub String);
 
     #[derive(Debug, PartialEq, Eq)]
     pub enum Input {
@@ -55,7 +50,10 @@ pub mod signal {
 }
 
 pub mod matrix {
-    use super::Flows;
+    use super::signal::FlowName;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Flows(pub Vec<FlowName>);
 
     /// The whole of the Matrix file.
     #[derive(Debug, PartialEq, Eq)]
@@ -65,14 +63,14 @@ pub mod matrix {
 }
 
 pub mod organism {
-    use organic_runtime::{Bound, Death};
     #[cfg(feature = "trace")]
     use organic_runtime::trace::{Organ, Step, Trace, Witness};
+    use organic_runtime::{Body, Bound, Death};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
-    use super::FlowName;
     use super::matrix::Memory;
+    use super::signal::FlowName;
     use super::signal::{Input, Output};
 
     pub struct Seed {
@@ -128,14 +126,22 @@ pub mod organism {
     /// The bodies: one for each input, written by hand on the memory,
     /// handed the handles of the organs and never a life.
     pub trait Receptive {
-        async fn open(&mut self, organs: &Organs, flow_name: FlowName) -> Output;
-        async fn close(&mut self, organs: &Organs, flow_name: FlowName) -> Output;
+        fn open(
+            &mut self,
+            organs: &Organs,
+            flow_name: FlowName,
+        ) -> impl std::future::Future<Output = Output> + Send;
+        fn close(
+            &mut self,
+            organs: &Organs,
+            flow_name: FlowName,
+        ) -> impl std::future::Future<Output = Output> + Send;
     }
 
     impl Organism {
         pub fn start(seed: Seed) -> (Handle, Life) {
             let (lock, lock_life) = lock::organism::Organism::start(seed.lock);
-            let (sender, receptor) = mpsc::channel(seed.bound.0 as usize);
+            let (sender, receptor) = mpsc::channel(seed.bound.room());
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,
@@ -164,6 +170,7 @@ pub mod organism {
         async fn live(mut self) -> Death {
             let death = loop {
                 tokio::select! {
+                    biased;
                     _ = &mut self.stopped => break Death::Stopped,
                     _ = self.lives.lock.dead() => break Death::Failed,
                     reception = self.receptor.recv() => match reception {
@@ -172,12 +179,17 @@ pub mod organism {
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Flow, Step::Received);
                             let output = match input {
-                                Input::Open(flow_name) => self.memory.open(&self.organs, flow_name).await,
-                                Input::Close(flow_name) => self.memory.close(&self.organs, flow_name).await,
+                                Input::Open(flow_name) => Body::new(self.memory.open(&self.organs, flow_name)).run().await,
+                                Input::Close(flow_name) => Body::new(self.memory.close(&self.organs, flow_name)).run().await,
                             };
-                            let _ = answer.send(output);
-                            #[cfg(feature = "trace")]
-                            self.trace.record(Organ::Flow, Step::Answered);
+                            match output {
+                                Ok(output) => {
+                                    let _ = answer.send(output);
+                                    #[cfg(feature = "trace")]
+                                    self.trace.record(Organ::Flow, Step::Answered);
+                                }
+                                Err(death) => break death,
+                            }
                         }
                     },
                 }

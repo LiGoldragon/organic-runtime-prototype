@@ -2,8 +2,7 @@
 
 use crate::matrix::Memory;
 use crate::organism::Receptive;
-use crate::signal::Output;
-use crate::{Lock, LockId, LockName};
+use crate::signal::{Lock, LockId, LockName, Output};
 
 impl Receptive for Memory {
     async fn lock(&mut self, lock_name: LockName) -> Output {

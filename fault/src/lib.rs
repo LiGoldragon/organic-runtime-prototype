@@ -6,7 +6,7 @@
 //!
 //! ```ethos
 //! Signal
-//! [ :lock:[ LockId LockName ] ]
+//! [ :lock:signal:[ LockId LockName ] ]
 //! [ Lock.LockName
 //!   Fail ]
 //! [ Locked.LockId
@@ -16,7 +16,7 @@
 //!
 //! ```ethos sketch
 //! Matrix
-//! [ :lock:[ LockId ] ]
+//! [ :lock:signal:[ LockId ] ]
 //! [ Held.⟦LockId⟧ ]
 //! ```
 //!
@@ -32,13 +32,8 @@
 
 mod bodies;
 
-use lock::LockId;
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Held(pub Vec<LockId>);
-
 pub mod signal {
-    use lock::{LockId, LockName};
+    use lock::signal::{LockId, LockName};
 
     #[derive(Debug, PartialEq, Eq)]
     pub enum Input {
@@ -54,7 +49,10 @@ pub mod signal {
 }
 
 pub mod matrix {
-    use super::Held;
+    use lock::signal::LockId;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Held(pub Vec<LockId>);
 
     /// The whole of the Matrix file.
     #[derive(Debug, PartialEq, Eq)]
@@ -64,15 +62,15 @@ pub mod matrix {
 }
 
 pub mod organism {
-    use organic_runtime::{Bound, Death};
     #[cfg(feature = "trace")]
     use organic_runtime::trace::{Organ, Step, Trace, Witness};
+    use organic_runtime::{Body, Bound, Death};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
-    use lock::LockName;
     use super::matrix::Memory;
     use super::signal::{Input, Output};
+    use lock::signal::LockName;
 
     pub struct Seed {
         pub memory: Memory,
@@ -127,14 +125,18 @@ pub mod organism {
     /// The bodies: one for each input, written by hand on the memory,
     /// handed the handles of the organs and never a life.
     pub trait Receptive {
-        async fn lock(&mut self, organs: &Organs, lock_name: LockName) -> Output;
-        async fn fail(&mut self, organs: &Organs) -> Output;
+        fn lock(
+            &mut self,
+            organs: &Organs,
+            lock_name: LockName,
+        ) -> impl std::future::Future<Output = Output> + Send;
+        fn fail(&mut self, organs: &Organs) -> impl std::future::Future<Output = Output> + Send;
     }
 
     impl Organism {
         pub fn start(seed: Seed) -> (Handle, Life) {
             let (lock, lock_life) = lock::organism::Organism::start(seed.lock);
-            let (sender, receptor) = mpsc::channel(seed.bound.0 as usize);
+            let (sender, receptor) = mpsc::channel(seed.bound.room());
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,
@@ -163,6 +165,7 @@ pub mod organism {
         async fn live(mut self) -> Death {
             let death = loop {
                 tokio::select! {
+                    biased;
                     _ = &mut self.stopped => break Death::Stopped,
                     _ = self.lives.lock.dead() => break Death::Failed,
                     reception = self.receptor.recv() => match reception {
@@ -171,12 +174,17 @@ pub mod organism {
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Fault, Step::Received);
                             let output = match input {
-                                Input::Lock(lock_name) => self.memory.lock(&self.organs, lock_name).await,
-                                Input::Fail => self.memory.fail(&self.organs).await,
+                                Input::Lock(lock_name) => Body::new(self.memory.lock(&self.organs, lock_name)).run().await,
+                                Input::Fail => Body::new(self.memory.fail(&self.organs)).run().await,
                             };
-                            let _ = answer.send(output);
-                            #[cfg(feature = "trace")]
-                            self.trace.record(Organ::Fault, Step::Answered);
+                            match output {
+                                Ok(output) => {
+                                    let _ = answer.send(output);
+                                    #[cfg(feature = "trace")]
+                                    self.trace.record(Organ::Fault, Step::Answered);
+                                }
+                                Err(death) => break death,
+                            }
                         }
                     },
                 }

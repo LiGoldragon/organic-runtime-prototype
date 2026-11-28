@@ -1,12 +1,11 @@
 //! Written by hand: the bodies of the flow organism, and nothing else.
 //! A wait points down: `open` asks the lock organism and waits.
 
-use lock::LockName;
+use lock::signal::LockName;
 
-use crate::FlowName;
 use crate::matrix::Memory;
 use crate::organism::{Organs, Receptive};
-use crate::signal::Output;
+use crate::signal::{FlowName, Output};
 
 impl Receptive for Memory {
     async fn open(&mut self, organs: &Organs, flow_name: FlowName) -> Output {

@@ -17,7 +17,7 @@
 //!
 //! ```ethos sketch
 //! Matrix
-//! [ :lock:[ LockId Lock ] ]
+//! [ :lock:signal:[ LockId Lock ] ]
 //! [ Locks.{ ⟦Lock⟧ LockId } ]
 //! ```
 //!
@@ -33,26 +33,18 @@
 
 mod bodies;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct LockId(pub i64);
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct LockName(pub String);
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Lock {
-    pub lock_id: LockId,
-    pub lock_name: LockName,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Locks {
-    pub lock_vector: Vec<Lock>,
-    pub lock_id: LockId,
-}
-
 pub mod signal {
-    use super::{Lock, LockId, LockName};
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct LockId(pub i64);
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct LockName(pub String);
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Lock {
+        pub lock_id: LockId,
+        pub lock_name: LockName,
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     pub enum Input {
@@ -69,7 +61,13 @@ pub mod signal {
 }
 
 pub mod matrix {
-    use super::Locks;
+    use super::signal::{Lock, LockId};
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Locks {
+        pub lock_vector: Vec<Lock>,
+        pub lock_id: LockId,
+    }
 
     /// The whole of the Matrix file.
     #[derive(Debug, PartialEq, Eq)]
@@ -79,15 +77,14 @@ pub mod matrix {
 }
 
 pub mod organism {
-    use organic_runtime::{Bound, Death};
     #[cfg(feature = "trace")]
     use organic_runtime::trace::{Organ, Step, Trace, Witness};
+    use organic_runtime::{Body, Bound, Death};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
     use super::matrix::Memory;
-    use super::signal::{Input, Output};
-    use super::{LockId, LockName};
+    use super::signal::{Input, LockId, LockName, Output};
 
     pub struct Seed {
         pub memory: Memory,
@@ -129,13 +126,14 @@ pub mod organism {
 
     /// The bodies: one for each input, written by hand on the memory.
     pub trait Receptive {
-        async fn lock(&mut self, lock_name: LockName) -> Output;
-        async fn release(&mut self, lock_id: LockId) -> Output;
+        fn lock(&mut self, lock_name: LockName)
+        -> impl std::future::Future<Output = Output> + Send;
+        fn release(&mut self, lock_id: LockId) -> impl std::future::Future<Output = Output> + Send;
     }
 
     impl Organism {
         pub fn start(seed: Seed) -> (Handle, Life) {
-            let (sender, receptor) = mpsc::channel(seed.bound.0 as usize);
+            let (sender, receptor) = mpsc::channel(seed.bound.room());
             let (stop, stopped) = oneshot::channel();
             let organism = Self {
                 receptor,
@@ -162,6 +160,7 @@ pub mod organism {
         async fn live(mut self) -> Death {
             let death = loop {
                 tokio::select! {
+                    biased;
                     _ = &mut self.stopped => break Death::Stopped,
                     reception = self.receptor.recv() => match reception {
                         None => break Death::Stopped,
@@ -169,12 +168,17 @@ pub mod organism {
                             #[cfg(feature = "trace")]
                             self.trace.record(Organ::Lock, Step::Received);
                             let output = match input {
-                                Input::Lock(lock_name) => self.memory.lock(lock_name).await,
-                                Input::Release(lock_id) => self.memory.release(lock_id).await,
+                                Input::Lock(lock_name) => Body::new(self.memory.lock(lock_name)).run().await,
+                                Input::Release(lock_id) => Body::new(self.memory.release(lock_id)).run().await,
                             };
-                            let _ = answer.send(output);
-                            #[cfg(feature = "trace")]
-                            self.trace.record(Organ::Lock, Step::Answered);
+                            match output {
+                                Ok(output) => {
+                                    let _ = answer.send(output);
+                                    #[cfg(feature = "trace")]
+                                    self.trace.record(Organ::Lock, Step::Answered);
+                                }
+                                Err(death) => break death,
+                            }
                         }
                     },
                 }

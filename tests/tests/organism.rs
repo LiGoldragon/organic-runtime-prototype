@@ -9,7 +9,7 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use organic_runtime::trace::{Event, Organ, Step, Trace};
-use organic_runtime::{Bound, Death};
+use organic_runtime::{Bound, Death, Refusal};
 
 /// Builds the seeds of a test, every organism recording into one trace.
 struct Probe {
@@ -26,12 +26,12 @@ impl Probe {
     fn lock_seed(&self, bound: i64, next_lock_id: i64) -> lock::organism::Seed {
         lock::organism::Seed {
             memory: lock::matrix::Memory {
-                locks: lock::Locks {
+                locks: lock::matrix::Locks {
                     lock_vector: Vec::new(),
-                    lock_id: lock::LockId(next_lock_id),
+                    lock_id: lock::signal::LockId(next_lock_id),
                 },
             },
-            bound: Bound(bound),
+            bound: Bound::new(bound).expect("a bound the queue takes"),
             trace: self.trace.clone(),
         }
     }
@@ -39,9 +39,9 @@ impl Probe {
     fn flow_seed(&self, bound: i64, next_lock_id: i64) -> flow::organism::Seed {
         flow::organism::Seed {
             memory: flow::matrix::Memory {
-                flows: flow::Flows(Vec::new()),
+                flows: flow::matrix::Flows(Vec::new()),
             },
-            bound: Bound(bound),
+            bound: Bound::new(bound).expect("a bound the queue takes"),
             lock: self.lock_seed(64, next_lock_id),
             trace: self.trace.clone(),
         }
@@ -50,9 +50,9 @@ impl Probe {
     fn fault_seed(&self, bound: i64) -> fault::organism::Seed {
         fault::organism::Seed {
             memory: fault::matrix::Memory {
-                held: fault::Held(Vec::new()),
+                held: fault::matrix::Held(Vec::new()),
             },
-            bound: Bound(bound),
+            bound: Bound::new(bound).expect("a bound the queue takes"),
             lock: self.lock_seed(64, 0),
             trace: self.trace.clone(),
         }
@@ -86,12 +86,12 @@ impl Probe {
         .await
     }
 
-    fn lock_name(name: &str) -> lock::LockName {
-        lock::LockName(name.to_owned())
+    fn lock_name(name: &str) -> lock::signal::LockName {
+        lock::signal::LockName(name.to_owned())
     }
 
-    fn flow_name(name: &str) -> flow::FlowName {
-        flow::FlowName(name.to_owned())
+    fn flow_name(name: &str) -> flow::signal::FlowName {
+        flow::signal::FlowName(name.to_owned())
     }
 
     fn event(organ: Organ, step: Step) -> Event {
@@ -132,10 +132,10 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
         let mut held = pin!(handle.ask(Input::Lock(Probe::lock_name("held"))));
         assert!(Probe::poll_once(held.as_mut()).await.is_pending());
     }
-    assert_eq!(queued.await, Ok(Output::Locked(lock::LockId(0))));
+    assert_eq!(queued.await, Ok(Output::Locked(lock::signal::LockId(0))));
     assert_eq!(
         handle.ask(Input::Lock(Probe::lock_name("after"))).await,
-        Ok(Output::Locked(lock::LockId(1))),
+        Ok(Output::Locked(lock::signal::LockId(1))),
         "the held signal never entered the receptor"
     );
     assert_eq!(life.stop().await, Death::Stopped);
@@ -149,10 +149,10 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
         let mut also_queued = pin!(handle.ask(Input::Lock(Probe::lock_name("also queued"))));
         assert!(Probe::poll_once(also_queued.as_mut()).await.is_pending());
     }
-    assert_eq!(queued.await, Ok(Output::Locked(lock::LockId(0))));
+    assert_eq!(queued.await, Ok(Output::Locked(lock::signal::LockId(0))));
     assert_eq!(
         handle.ask(Input::Lock(Probe::lock_name("after"))).await,
-        Ok(Output::Locked(lock::LockId(2))),
+        Ok(Output::Locked(lock::signal::LockId(2))),
         "a queued signal is taken out though its sender left"
     );
     assert_eq!(life.stop().await, Death::Stopped);
@@ -168,8 +168,8 @@ async fn a_saturated_receptor_holds_its_sender_until_a_signal_is_taken_out() {
         .trace
         .reached(Probe::event(Organ::Lock, Step::Received))
         .await;
-    assert_eq!(held.await, Ok(Output::Locked(lock::LockId(1))));
-    assert_eq!(queued.await, Ok(Output::Locked(lock::LockId(0))));
+    assert_eq!(held.await, Ok(Output::Locked(lock::signal::LockId(1))));
+    assert_eq!(queued.await, Ok(Output::Locked(lock::signal::LockId(0))));
     assert_eq!(life.stop().await, Death::Stopped);
 }
 
@@ -279,7 +279,10 @@ async fn an_unreachable_organism_dies_stopped() {
     drop(life);
     probe
         .trace
-        .reached(Probe::event(Organ::Flow, Step::DeathYielded(Death::Stopped)))
+        .reached(Probe::event(
+            Organ::Flow,
+            Step::DeathYielded(Death::Stopped),
+        ))
         .await;
     assert_eq!(
         handle.ask(Input::Open(Probe::flow_name("late"))).await,
@@ -306,10 +309,35 @@ async fn an_organ_dying_kills_its_holder_failed() {
     );
     life.dead().await;
     assert_eq!(life.stop().await, Death::Failed);
-    println!("{:#?}", probe.trace.events());
     assert_eq!(
-        probe.steps(Organ::Flow).last(),
-        Some(&Step::DeathObserved(Death::Failed))
+        probe.dying(),
+        vec![
+            Probe::event(Organ::Lock, Step::ReceptorClosed),
+            Probe::event(Organ::Lock, Step::Drained(0)),
+            Probe::event(Organ::Lock, Step::MemoryDropped),
+            Probe::event(Organ::Lock, Step::DeathYielded(Death::Failed)),
+            Probe::event(Organ::Lock, Step::DeathObserved(Death::Failed)),
+            Probe::event(Organ::Flow, Step::ReceptorClosed),
+            Probe::event(Organ::Flow, Step::Drained(0)),
+            Probe::event(Organ::Flow, Step::OrgansStopped),
+            Probe::event(Organ::Flow, Step::MemoryDropped),
+            Probe::event(Organ::Flow, Step::DeathYielded(Death::Failed)),
+            Probe::event(Organ::Flow, Step::DeathObserved(Death::Failed)),
+        ]
+    );
+    assert_eq!(
+        probe.steps(Organ::Flow),
+        vec![
+            Step::Received,
+            Step::Answered,
+            Step::ReceptorClosed,
+            Step::Drained(0),
+            Step::OrgansStopped,
+            Step::MemoryDropped,
+            Step::DeathYielded(Death::Failed),
+            Step::DeathObserved(Death::Failed),
+        ],
+        "the flow organism answered Refused, then died of its organ"
     );
 }
 
@@ -324,7 +352,7 @@ async fn a_body_panicking_dies_in_order() {
     let (handle, mut life) = fault::organism::Organism::start(probe.fault_seed(2));
     assert_eq!(
         handle.ask(Input::Lock(Probe::lock_name("alpha"))).await,
-        Ok(Output::Locked(lock::LockId(0)))
+        Ok(Output::Locked(lock::signal::LockId(0)))
     );
     let mut failing = pin!(handle.ask(Input::Fail));
     let mut queued = pin!(handle.ask(Input::Lock(Probe::lock_name("queued"))));
@@ -335,8 +363,11 @@ async fn a_body_panicking_dies_in_order() {
 
     life.dead().await;
     let observed = probe.dying();
-    println!("as it is: {observed:#?}");
-    for (name, sender) in [("failing", failing.as_mut()), ("queued", queued.as_mut()), ("held", held.as_mut())] {
+    for (name, sender) in [
+        ("failing", failing.as_mut()),
+        ("queued", queued.as_mut()),
+        ("held", held.as_mut()),
+    ] {
         assert_eq!(
             Probe::poll_once(sender).await,
             Poll::Ready(Err(fault::organism::Dead)),
@@ -344,7 +375,12 @@ async fn a_body_panicking_dies_in_order() {
         );
     }
     assert_eq!(life.stop().await, Death::Failed);
-    assert_eq!(observed, Probe::ordered_dying(Organ::Fault, 2, Death::Failed));
+    // The failing signal was taken out; the queued one is drained; the held
+    // one never entered.
+    assert_eq!(
+        observed,
+        Probe::ordered_dying(Organ::Fault, 1, Death::Failed)
+    );
 }
 
 /// 3 and 6 again, on the multi-thread runtime, many times: the order must
@@ -380,4 +416,31 @@ async fn the_order_of_dying_holds_across_threads() {
         "of {rounds} rounds: a stop misordered {stop_misordered}, a panic misordered {panic_misordered}"
     );
     assert_eq!((stop_misordered, panic_misordered), (0, 0));
+}
+
+/// The seed is read before any start: an Integer the queue cannot take is
+/// refused there, so no seed holds a bound that would panic the channel.
+#[tokio::test]
+async fn a_bound_the_queue_cannot_take_is_refused() {
+    assert_eq!(Bound::new(0), Err(Refusal::BelowOne(0)));
+    assert_eq!(Bound::new(-1), Err(Refusal::BelowOne(-1)));
+    assert_eq!(Bound::new(i64::MAX), Err(Refusal::AboveQueue(i64::MAX)));
+    let largest = tokio::sync::Semaphore::MAX_PERMITS as i64;
+    assert_eq!(
+        Bound::new(largest + 1),
+        Err(Refusal::AboveQueue(largest + 1))
+    );
+    assert!(Bound::new(1).is_ok());
+    assert!(Bound::new(largest).is_ok());
+
+    // The largest bound taken starts an organism, which answers.
+    let probe = Probe::new();
+    let (handle, life) = lock::organism::Organism::start(probe.lock_seed(largest, 0));
+    assert_eq!(
+        handle
+            .ask(lock::signal::Input::Lock(Probe::lock_name("largest")))
+            .await,
+        Ok(lock::signal::Output::Locked(lock::signal::LockId(0)))
+    );
+    assert_eq!(life.stop().await, Death::Stopped);
 }
