@@ -7,8 +7,11 @@
 //!   Death.[ Stopped Failed ] ]
 //! ```
 
+pub mod emission;
 #[cfg(feature = "trace")]
 pub mod trace;
+
+pub use emission::{Carrier, Deliverable, Emittable, End, Rejection, Unobserved, Unsent};
 
 /// The room of a receptor: how many signals it queues before a sender is
 /// held. Its value is private and checked where the seed is read, so a seed

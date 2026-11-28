@@ -15,6 +15,7 @@ pub enum Organ {
     Lock,
     Flow,
     Fault,
+    Note,
 }
 
 /// What an organism did.
@@ -30,6 +31,12 @@ pub enum Step {
     Drained(i64),
     /// Every organ was stopped and awaited.
     OrgansStopped,
+    /// The carrier of an end began to carry an emission.
+    Carrying,
+    /// The carrier of an end has the emission's outcome, or knows it unobserved.
+    Carried,
+    /// Every end was closed: what was queued in it dropped, what was in flight awaited.
+    EndsClosed,
     /// The memory was dropped; recorded by the drop itself, on every path.
     MemoryDropped,
     /// The loop returned its death.
@@ -69,15 +76,27 @@ impl Trace {
 
     /// Waits until the event has been recorded.
     pub async fn reached(&self, event: Event) {
+        self.reached_times(event, 1).await;
+    }
+
+    /// Waits until the event has been recorded `times` times.
+    pub async fn reached_times(&self, event: Event, times: usize) {
         loop {
             let recorded = self.recorded.notified();
             tokio::pin!(recorded);
             recorded.as_mut().enable();
-            if self.events().contains(&event) {
+            if self.count(event) >= times {
                 return;
             }
             recorded.await;
         }
+    }
+
+    pub fn count(&self, event: Event) -> usize {
+        self.events()
+            .iter()
+            .filter(|recorded| **recorded == event)
+            .count()
     }
 
     pub fn witness(&self, organ: Organ, step: Step) -> Witness {

@@ -29,6 +29,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "note"
+version = "0.1.0"
+dependencies = [
+ "organic-runtime",
+ "tokio",
+]
+
+[[package]]
 name = "organic-runtime"
 version = "0.1.0"
 dependencies = [
@@ -42,6 +50,7 @@ dependencies = [
  "fault",
  "flow",
  "lock",
+ "note",
  "organic-runtime",
  "tokio",
 ]

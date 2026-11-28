@@ -8,4 +8,5 @@ organic-runtime = { workspace = true, features = ["trace"] }
 lock = { workspace = true, features = ["trace"] }
 flow = { workspace = true, features = ["trace"] }
 fault = { workspace = true, features = ["trace"] }
+note = { workspace = true, features = ["trace"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
