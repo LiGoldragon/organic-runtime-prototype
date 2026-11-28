@@ -6,9 +6,10 @@ and a bounded mpsc queue for each organism.
 
 | crate | is |
 |---|---|
-| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the `trace` probe |
+| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Emittable`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe |
 | `lock` | the lock organism |
 | `flow` | the flow organism, which holds the lock organism as its organ |
+| `note` | the note organism, the Communication Nexus in small: an emitter with one end, toward a stand-in translator (`src/translator.rs`) |
 | `fault` | a test fixture: an organism holding the lock organism, whose `fail` body panics |
 | `organism-tests` | the tests, in `tests/tests/` |
 
