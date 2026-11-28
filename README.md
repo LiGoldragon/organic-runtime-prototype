@@ -6,10 +6,10 @@ and a bounded mpsc queue for each organism.
 
 | crate | is |
 |---|---|
-| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Emittable`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Observation`) |
+| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Observation`) |
 | `lock` | the lock organism |
 | `flow` | the flow organism, which holds the lock organism as its organ |
-| `note` | the note organism, the Communication Nexus in small: an emitter with one end, toward a stand-in translator (`src/translator.rs`) |
+| `note` | the note organism, the Communication Nexus in small: an emitter with one end, whose translator is given at start (`Translators`) |
 | `fault` | a test fixture: an organism holding the lock organism, whose `fail` body panics, whose `crowd` body asks its organ many times at once, and whose `stall` body keeps it from taking a signal out |
 | `organism-tests` | the tests, in `tests/tests/` |
 
@@ -29,6 +29,50 @@ build holds none of it.
 cargo test -p organism-tests -- --nocapture
 cargo test -p organism-tests --features introspective -- --nocapture
 ```
+
+## The emitter and its translators
+
+A body sends an emission into an end of the `Emitter`, the generated
+struct of ends it is handed; the send never waits, and what the end does
+not take is given back as `Unsent`. Behind each end a `Carrier` holds the
+translator of that end, carries one emission at a time through it on a
+blocking thread, and delivers what came of it into the receptor: the
+outcome, or the emission with `Unobserved` (a translation that panics is
+`Unanswered`).
+
+The trait is on the thing held, not on the emission. The emission stays
+plain data; the translator takes it as input:
+
+```rust
+pub trait Translating<Sent> {
+    type Outcome;
+    fn translate(&self, sent: &Sent) -> Self::Outcome;
+}
+```
+
+A translator is live, not data, so it is no part of the `Seed`, which is
+read from a datom. It is given at start beside the seed, one for each end,
+in a generated struct named for the ends as `Emitter` and `Carriers` are.
+Whoever starts the organism has already made it, so `start` still cannot
+fail. For the note organism, its one end:
+
+```rust
+pub struct Translators<Emission> {
+    pub emission: Emission,
+}
+
+pub fn start<Emission>(seed: Seed, translators: Translators<Emission>) -> (Handle, Life)
+where
+    Emission: Translating<emission::Input, Outcome = emission::Output> + Send + Sync + 'static,
+```
+
+Where the translator stands is open; moving it changes only what
+implements `Translating`. In this prototype it is the test's own:
+`tests/tests/emitter.rs` gives `Rehearsing`, which reads its rehearsal from
+the first word of a note (`slow <milliseconds>`, `refuse`, `lose`), and
+`Recording`, which keeps every Post in its own store; two note organisms
+in one process, each with its own, see neither the other's emissions nor
+its outcomes.
 
 ## The introspective build
 

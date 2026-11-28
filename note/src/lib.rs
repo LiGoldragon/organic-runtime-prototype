@@ -1,7 +1,8 @@
 //! Generated, by hand, as ethos-zero would generate it from the note
 //! organism's four files. Nothing here is written by hand in the real
-//! system: the bodies are in `bodies.rs`, and the emit of each emission, the
-//! translator's part, in `translator.rs`.
+//! system: the bodies are in `bodies.rs`. The translator of its one end is
+//! not of the organism: whoever starts it gives it, in `Translators`, beside
+//! the seed.
 //!
 //! ```ethos
 //! Signal
@@ -43,7 +44,6 @@
 //! ```
 
 mod bodies;
-mod translator;
 
 pub mod signal {
     use organic_runtime::Unobserved;
@@ -86,8 +86,6 @@ pub mod signal {
 
 #[allow(non_camel_case_types)]
 pub mod emission {
-    use organic_runtime::Emittable;
-
     use super::signal::{NoteId, Text};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,16 +108,6 @@ pub mod emission {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Output {
         Posting(Posting_Data),
-    }
-
-    /// Each emission is emitted by its own emit, written by hand.
-    impl Emittable for Input {
-        type Outcome = Output;
-        fn emit(&self) -> Output {
-            match self {
-                Input::Post(post) => Output::Posting(post.emit()),
-            }
-        }
     }
 }
 
@@ -149,7 +137,7 @@ pub mod organism {
     use organic_runtime::introspective::{Asker, Gauge, Observer, Watch};
     #[cfg(feature = "trace")]
     use organic_runtime::trace::{Step, Trace, Witness};
-    use organic_runtime::{Body, Bound, Carrier, Death, Deliverable, End, Unobserved};
+    use organic_runtime::{Body, Bound, Carrier, Death, Deliverable, End, Translating, Unobserved};
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
@@ -174,6 +162,13 @@ pub mod organism {
         pub emission: End<emission::Input>,
     }
 
+    /// The translators of the emitter, one for each end, given at start
+    /// beside the seed: a translator is live, not data, so it is no part of
+    /// the seed.
+    pub struct Translators<Emission> {
+        pub emission: Emission,
+    }
+
     struct Carriers {
         emission: Carrier,
     }
@@ -187,7 +182,7 @@ pub mod organism {
         EmissionUnobserved(emission::Input, Unobserved),
     }
 
-    impl Deliverable<emission::Input> for Reception {
+    impl Deliverable<emission::Input, emission::Output> for Reception {
         fn observed(outcome: emission::Output) -> Self {
             Reception::Emission(outcome)
         }
@@ -259,12 +254,19 @@ pub mod organism {
     }
 
     impl Organism {
-        pub fn start(seed: Seed) -> (Handle, Life) {
+        pub fn start<Emission>(seed: Seed, translators: Translators<Emission>) -> (Handle, Life)
+        where
+            Emission: Translating<emission::Input, Outcome = emission::Output>
+                + Send
+                + Sync
+                + 'static,
+        {
             let (sender, receptor) = mpsc::channel(seed.bound.room());
             #[cfg(feature = "introspective")]
             let gauge = Arc::new(Gauge::new(Organ::Note, seed.watch, seed.observer));
             let (emission, emission_carrier) = Carrier::start(
                 seed.emission,
+                translators.emission,
                 sender.downgrade(),
                 #[cfg(feature = "trace")]
                 seed.trace.clone(),

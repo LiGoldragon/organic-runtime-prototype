@@ -1,15 +1,53 @@
 //! The emitter in the runtime, shown by the note organism: what the brief
-//! of the emitter wave asks, each a test that runs. The stand-in translator
-//! of the note organism reads its rehearsal from the first word of a note:
-//! `slow <milliseconds>`, `refuse`, `lose`.
+//! of the emitter wave asks, each a test that runs. The translator of the
+//! note organism's end is the test's own, given at start beside the seed:
+//! `Rehearsing` reads its rehearsal from the first word of a note
+//! (`slow <milliseconds>`, `refuse`, `lose`); `Recording` keeps every Post
+//! it is given in its own store.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use organic_runtime::trace::{Event, Organ, Step, Trace};
-use organic_runtime::{Bound, Carrier, Death, Deliverable, Emittable, Unobserved, Unsent};
+use organic_runtime::{Bound, Carrier, Death, Deliverable, Translating, Unobserved, Unsent};
 use tokio::time::Instant;
 
+use note::emission::{self, Post_Data, Posting_Data};
+use note::organism::{Organism, Translators};
 use note::signal::{Input, Note, NoteId, Output, State, Text};
+
+/// The test's translator of the note organism's end. It posts nowhere, and
+/// reads its rehearsal from the first word of the text, as a translator
+/// reads words: `slow <milliseconds>` posts after that long; `refuse` is
+/// refused; `lose` never comes back (the translation panics, the outcome is
+/// lost); anything else is posted at once.
+struct Rehearsing;
+
+impl Rehearsing {
+    fn translators() -> Translators<Self> {
+        Translators { emission: Self }
+    }
+}
+
+impl Translating<emission::Input> for Rehearsing {
+    type Outcome = emission::Output;
+
+    fn translate(&self, sent: &emission::Input) -> emission::Output {
+        let emission::Input::Post(post) = sent;
+        let mut words = post.text.0.split_whitespace();
+        let posting = match words.next() {
+            Some("slow") => {
+                let milliseconds = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
+                std::thread::sleep(Duration::from_millis(milliseconds));
+                Posting_Data::Posted(post.note_id.clone())
+            }
+            Some("refuse") => Posting_Data::Refused(post.note_id.clone()),
+            Some("lose") => panic!("the rehearsing translator loses the outcome, as asked"),
+            _ => Posting_Data::Posted(post.note_id.clone()),
+        };
+        emission::Output::Posting(posting)
+    }
+}
 
 /// Builds the seed of a note organism and reads it, recording into one trace.
 struct Probe {
@@ -125,19 +163,19 @@ impl Probe {
     }
 }
 
-/// 1. Say is answered Said before the emission's outcome exists, the emit
-/// made slow.
+/// 1. Say is answered Said before the emission's outcome exists, the
+/// translation made slow.
 #[tokio::test]
 async fn say_is_answered_before_the_outcome_exists() {
     let probe = Probe::new();
-    let (handle, life) = note::organism::Organism::start(probe.seed(64, 4));
+    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators());
     let asked = Instant::now();
     let note_id = Probe::say(&handle, "slow 400 a slow note").await;
     let answered = asked.elapsed();
     assert_eq!(note_id, NoteId(0));
     assert!(
         answered < Duration::from_millis(100),
-        "Said came after {answered:?}, the emit takes 400 ms"
+        "Said came after {answered:?}, the translation takes 400 ms"
     );
     assert_eq!(Probe::show(&handle, 0).await.state, State::Flying);
     assert_eq!(probe.trace.count(Probe::event(Step::Carried)), 0);
@@ -150,7 +188,7 @@ async fn say_is_answered_before_the_outcome_exists() {
 #[tokio::test]
 async fn the_outcome_enters_by_the_receptor() {
     let probe = Probe::new();
-    let (handle, life) = note::organism::Organism::start(probe.seed(64, 4));
+    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators());
     Probe::say(&handle, "hello").await;
     Probe::say(&handle, "refuse this one").await;
     assert_eq!(Probe::landed(&handle, 0).await, State::Posted);
@@ -168,7 +206,7 @@ async fn the_outcome_enters_by_the_receptor() {
 #[tokio::test]
 async fn one_emission_in_flight_at_a_time() {
     let probe = Probe::new();
-    let (handle, life) = note::organism::Organism::start(probe.seed(64, 4));
+    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators());
     let (first, second, third) = tokio::join!(
         Probe::say(&handle, "slow 60 first"),
         Probe::say(&handle, "slow 60 second"),
@@ -228,11 +266,17 @@ async fn one_emission_in_flight_at_a_time() {
 #[derive(Debug, PartialEq, Eq)]
 struct Slow(i64);
 
-impl Emittable for Slow {
+/// Its translator: it sleeps its duration, then answers the emission's own
+/// integer.
+struct Sleeping {
+    duration: Duration,
+}
+
+impl Translating<Slow> for Sleeping {
     type Outcome = i64;
-    fn emit(&self) -> i64 {
-        std::thread::sleep(Duration::from_millis(150));
-        self.0
+    fn translate(&self, sent: &Slow) -> i64 {
+        std::thread::sleep(self.duration);
+        sent.0
     }
 }
 
@@ -242,7 +286,7 @@ enum Returned {
     Unobserved(i64, Unobserved),
 }
 
-impl Deliverable<Slow> for Returned {
+impl Deliverable<Slow, i64> for Returned {
     fn observed(outcome: i64) -> Self {
         Returned::Observed(outcome)
     }
@@ -258,8 +302,11 @@ async fn a_saturated_end_yields_the_emission_back() {
     let probe = Probe::new();
     let trace = probe.trace.clone();
     let (receptor_sender, mut receptor) = tokio::sync::mpsc::channel::<Returned>(8);
-    let (end, carrier) = Carrier::start::<Slow, Returned>(
+    let (end, carrier) = Carrier::start::<Slow, Sleeping, Returned>(
         Bound::new(1).expect("a bound the queue takes"),
+        Sleeping {
+            duration: Duration::from_millis(150),
+        },
         receptor_sender.downgrade(),
         trace.clone(),
         Organ::Note,
@@ -314,7 +361,7 @@ async fn a_saturated_end_yields_the_emission_back() {
 #[tokio::test]
 async fn the_note_organism_never_saturates_its_end() {
     let probe = Probe::new();
-    let (handle, life) = note::organism::Organism::start(probe.seed(64, 1));
+    let (handle, life) = Organism::start(probe.seed(64, 1), Rehearsing::translators());
     for index in 0..4 {
         let asked = Instant::now();
         Probe::say(&handle, "slow 40 one of four").await;
@@ -334,7 +381,7 @@ async fn the_note_organism_never_saturates_its_end() {
 #[tokio::test]
 async fn unobserved_returns_with_its_post() {
     let probe = Probe::new();
-    let (handle, life) = note::organism::Organism::start(probe.seed(64, 4));
+    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators());
     Probe::say(&handle, "lose this one").await;
     Probe::say(&handle, "and post this one").await;
     assert_eq!(
@@ -353,7 +400,7 @@ async fn unobserved_returns_with_its_post() {
 async fn dying_with_a_post_in_flight() {
     // Stopped.
     let probe = Probe::new();
-    let (handle, life) = note::organism::Organism::start(probe.seed(64, 4));
+    let (handle, life) = Organism::start(probe.seed(64, 4), Rehearsing::translators());
     Probe::say(&handle, "slow 200 in flight").await;
     Probe::say(&handle, "waiting").await;
     Probe::say(&handle, "also waiting").await;
@@ -379,7 +426,7 @@ async fn dying_with_a_post_in_flight() {
 
     // Every handle dropped, a Post in flight.
     let probe = Probe::new();
-    let (handle, mut life) = note::organism::Organism::start(probe.seed(64, 4));
+    let (handle, mut life) = Organism::start(probe.seed(64, 4), Rehearsing::translators());
     Probe::say(&handle, "slow 200 in flight").await;
     Probe::say(&handle, "waiting").await;
     probe.trace.reached(Probe::event(Step::Carrying)).await;
@@ -400,4 +447,111 @@ async fn dying_with_a_post_in_flight() {
             Step::DeathObserved(Death::Stopped),
         ]
     );
+}
+
+/// What a recording translator answers every Post.
+#[derive(Debug, Clone, Copy)]
+enum Answer {
+    Posted,
+    Refused,
+}
+
+/// The Posts a recording translator was given, in order.
+#[derive(Clone, Default)]
+struct Store(Arc<Mutex<Vec<Post_Data>>>);
+
+impl Store {
+    fn posts(&self) -> Vec<Post_Data> {
+        self.0.lock().expect("the store is never poisoned").clone()
+    }
+}
+
+/// A translator that keeps every Post it is given in its own store, and
+/// answers each with its own answer.
+struct Recording {
+    store: Store,
+    answer: Answer,
+}
+
+impl Translating<emission::Input> for Recording {
+    type Outcome = emission::Output;
+
+    fn translate(&self, sent: &emission::Input) -> emission::Output {
+        let emission::Input::Post(post) = sent;
+        self.store
+            .0
+            .lock()
+            .expect("the store is never poisoned")
+            .push(post.clone());
+        let note_id = post.note_id.clone();
+        emission::Output::Posting(match self.answer {
+            Answer::Posted => Posting_Data::Posted(note_id),
+            Answer::Refused => Posting_Data::Refused(note_id),
+        })
+    }
+}
+
+/// 7. Two note organisms in one process, each with its own translator:
+/// each translator is given only its organism's Posts, and each organism
+/// takes only its own translator's outcomes. Their note ids are the same,
+/// so only the carrier each holds can tell them apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_organisms_each_with_its_own_translator() {
+    let (posting_probe, refusing_probe) = (Probe::new(), Probe::new());
+    let (posting_store, refusing_store) = (Store::default(), Store::default());
+    let (posting, posting_life) = Organism::start(
+        posting_probe.seed(64, 4),
+        Translators {
+            emission: Recording {
+                store: posting_store.clone(),
+                answer: Answer::Posted,
+            },
+        },
+    );
+    let (refusing, refusing_life) = Organism::start(
+        refusing_probe.seed(64, 4),
+        Translators {
+            emission: Recording {
+                store: refusing_store.clone(),
+                answer: Answer::Refused,
+            },
+        },
+    );
+    tokio::join!(
+        async {
+            Probe::say(&posting, "posting first").await;
+            Probe::say(&posting, "posting second").await;
+        },
+        async {
+            Probe::say(&refusing, "refusing first").await;
+            Probe::say(&refusing, "refusing second").await;
+            Probe::say(&refusing, "refusing third").await;
+        },
+    );
+    for note_id in 0..2 {
+        assert_eq!(Probe::landed(&posting, note_id).await, State::Posted);
+    }
+    for note_id in 0..3 {
+        assert_eq!(Probe::landed(&refusing, note_id).await, State::Refused);
+    }
+    let post = |note_id: i64, text: &str| Post_Data {
+        note_id: NoteId(note_id),
+        text: Probe::text(text),
+    };
+    assert_eq!(
+        posting_store.posts(),
+        vec![post(0, "posting first"), post(1, "posting second")]
+    );
+    assert_eq!(
+        refusing_store.posts(),
+        vec![
+            post(0, "refusing first"),
+            post(1, "refusing second"),
+            post(2, "refusing third"),
+        ]
+    );
+    assert_eq!(posting_probe.trace.count(Probe::event(Step::Carried)), 2);
+    assert_eq!(refusing_probe.trace.count(Probe::event(Step::Carried)), 3);
+    assert_eq!(posting_life.stop().await, Death::Stopped);
+    assert_eq!(refusing_life.stop().await, Death::Stopped);
 }

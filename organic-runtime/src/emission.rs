@@ -10,10 +10,11 @@
 //! ```
 //!
 //! `Rejection` and `Unobserved` stand here in place of the `nexus` library,
-//! which would hold them. `Emittable` stands in place of the translator
-//! library: in this prototype an emission is carried in the same process,
-//! by its own `emit`, where the translator program will later stand. That
-//! seam is the one trait.
+//! which would hold them. `Translating` is the seam to the translator: what
+//! the carrier of an end holds is the translator of that end, and the
+//! emission is its input. In this prototype the translator runs in the same
+//! process, given at start by whoever starts the organism; where it stands
+//! later is open, and moving it changes only what implements the trait.
 
 use std::sync::Arc;
 
@@ -43,16 +44,17 @@ pub enum Unobserved {
     Unanswered,
 }
 
-/// What an emission does: one call, one outcome. Written by hand on each
-/// emission, as a translator writes it.
-pub trait Emittable {
+/// The translator of one end: it takes an emission, makes its one call, and
+/// yields the outcome. Held by the end's carrier, run on a blocking thread.
+pub trait Translating<Sent> {
     type Outcome;
-    fn emit(&self) -> Self::Outcome;
+    fn translate(&self, sent: &Sent) -> Self::Outcome;
 }
 
-/// What the receptor of an organism takes from the carrier of one of its ends.
-pub trait Deliverable<Sent: Emittable> {
-    fn observed(outcome: Sent::Outcome) -> Self;
+/// What the receptor of an organism takes from the carrier of one of its
+/// ends: the outcome its translator yielded, or the emission unobserved.
+pub trait Deliverable<Sent, Outcome> {
+    fn observed(outcome: Outcome) -> Self;
     fn unobserved(sent: Sent, unobserved: Unobserved) -> Self;
 }
 
@@ -80,9 +82,10 @@ impl<Sent> End<Sent> {
 }
 
 /// The life of the carrier behind an end, held by its organism beside the
-/// lives of its organs. It carries one emission at a time and delivers what
-/// came of it into the receptor. It reaches the receptor through a weak
-/// sender, so it never keeps its organism reachable.
+/// lives of its organs. It holds the end's translator, carries one emission
+/// at a time through it, and delivers what came of it into the receptor. It
+/// reaches the receptor through a weak sender, so it never keeps its
+/// organism reachable.
 pub struct Carrier {
     close: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
@@ -90,8 +93,9 @@ pub struct Carrier {
 }
 
 /// What the carrier's task holds.
-struct Carrying<Sent, Reception> {
+struct Carrying<Sent, Translator, Reception> {
     queue: mpsc::Receiver<Sent>,
+    translator: Arc<Translator>,
     closing: oneshot::Receiver<()>,
     receptor: mpsc::WeakSender<Reception>,
     #[cfg(feature = "trace")]
@@ -104,22 +108,25 @@ struct Carrying<Sent, Reception> {
 }
 
 impl Carrier {
-    pub fn start<Sent, Reception>(
+    pub fn start<Sent, Translator, Reception>(
         bound: Bound,
+        translator: Translator,
         receptor: mpsc::WeakSender<Reception>,
         #[cfg(feature = "trace")] trace: Trace,
         #[cfg(feature = "trace")] organ: Organ,
         #[cfg(feature = "introspective")] gauge: Arc<Gauge>,
     ) -> (End<Sent>, Carrier)
     where
-        Sent: Emittable + Send + Sync + 'static,
-        Sent::Outcome: Send + 'static,
-        Reception: Deliverable<Sent> + Send + 'static,
+        Sent: Send + Sync + 'static,
+        Translator: Translating<Sent> + Send + Sync + 'static,
+        Translator::Outcome: Send + 'static,
+        Reception: Deliverable<Sent, Translator::Outcome> + Send + 'static,
     {
         let (sender, queue) = mpsc::channel(bound.room());
         let (close, closing) = oneshot::channel();
         let carrying = Carrying {
             queue,
+            translator: Arc::new(translator),
             closing,
             receptor,
             #[cfg(feature = "trace")]
@@ -158,11 +165,12 @@ impl Carrier {
     }
 }
 
-impl<Sent, Reception> Carrying<Sent, Reception>
+impl<Sent, Translator, Reception> Carrying<Sent, Translator, Reception>
 where
-    Sent: Emittable + Send + Sync + 'static,
-    Sent::Outcome: Send + 'static,
-    Reception: Deliverable<Sent> + Send + 'static,
+    Sent: Send + Sync + 'static,
+    Translator: Translating<Sent> + Send + Sync + 'static,
+    Translator::Outcome: Send + 'static,
+    Reception: Deliverable<Sent, Translator::Outcome> + Send + 'static,
 {
     async fn carry(mut self) {
         loop {
@@ -177,16 +185,17 @@ where
         }
     }
 
-    /// Carries one emission to its outcome and delivers it. An emit that
-    /// panics is an outcome that never came back: Unanswered, delivered with
-    /// its emission. A delivery waits for room in the receptor: a return is
-    /// held, never dropped. A receptor no longer reachable takes nothing.
+    /// Carries one emission through the translator to its outcome and
+    /// delivers it. A translation that panics is an outcome that never came
+    /// back: Unanswered, delivered with its emission. A delivery waits for
+    /// room in the receptor: a return is held, never dropped. A receptor no longer reachable takes nothing.
     async fn deliver(&mut self, sent: Sent) {
         #[cfg(feature = "trace")]
         self.trace.record(self.organ, Step::Carrying);
         let sent = Arc::new(sent);
         let carried = Arc::clone(&sent);
-        let outcome = tokio::task::spawn_blocking(move || carried.emit()).await;
+        let translator = Arc::clone(&self.translator);
+        let outcome = tokio::task::spawn_blocking(move || translator.translate(&carried)).await;
         let reception = match outcome {
             Ok(outcome) => Reception::observed(outcome),
             Err(_) => match Arc::try_unwrap(sent) {
