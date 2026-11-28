@@ -33,7 +33,14 @@ use crate::organ::Path;
 #[cfg(feature = "trace")]
 use crate::trace::{Step, Trace};
 
+/// Why a translator refused an emission before its call. Under `datom` it
+/// has its datom form, so a nexus that stores the rejection it was given
+/// stores this one, not a copy of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "datom",
+    derive(datom_codec::Datomizable, datom_codec::Composing)
+)]
 pub enum Rejection {
     Unadmitted,
     Undecodable,

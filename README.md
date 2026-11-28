@@ -6,7 +6,7 @@ and a bounded mpsc queue for each organism.
 
 | crate | is |
 |---|---|
-| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Translated`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Share`, `Observation`) |
+| `organic-runtime` | what every organism shares: `Bound`, `Refusal`, `Death`, `Body`; the emitter's `End`, `Unsent` and `Carrier`, with `Translating`, `Translated`, `Deliverable`, `Unobserved` and `Rejection` standing in for the translator and nexus libraries; the `trace` probe; the `datom` feature, which gives `Rejection` its datom form; the `introspective` build (`Observer`, `Gauge`, `Watch`, `Share`, `Observation`) |
 | `lock` | the lock organism |
 | `flow` | the flow organism, which holds the lock organism as its organ |
 | `note` | the note organism, the Communication Nexus in small: an emitter with one end, whose translator is given at start (`Translators`) |
